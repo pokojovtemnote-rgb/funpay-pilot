@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m pip check
+      - name: Run pytest
+        env:
+          DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+          REPRICER_DRY_RUN: "true"
+        run: |
+          export APP_SECRET_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe())')"
+          export DASHBOARD_PASSWORD="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe())')"
+          .venv/bin/python -m pytest -q

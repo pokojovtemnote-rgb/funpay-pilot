@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 240" preserveAspectRatio="none">
+<defs>
+<linearGradient id="mint"><stop stop-color="#10b981" stop-opacity="0"/><stop offset="0.65" stop-color="#10b981"/><stop offset="1" stop-color="#5ef3ca"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#10b981" stop-opacity=".17"/><stop offset="1" stop-color="#10b981" stop-opacity="0"/></radialGradient>
+<linearGradient id="paper" x2="0.4" y2="1"><stop stop-color="#a6ffe5"/><stop offset="1" stop-color="#12b887"/></linearGradient>
+</defs>
+<ellipse cx="505" cy="140" rx="250" ry="166" fill="url(#glow)"/>
+<g fill="none" stroke-width=".85" stroke="url(#mint)">
+<path opacity="0.420" d="M40 215 C230 170 270 280 405 185 S560 192 635 94"/>
+<path opacity="0.409" d="M40 217 C230 174 270 276 405 187 S560 189 635 100"/>
+<path opacity="0.398" d="M40 219 C230 178 270 272 405 189 S560 186 635 106"/>
+<path opacity="0.387" d="M40 221 C230 182 270 268 405 191 S560 183 635 112"/>
+<path opacity="0.376" d="M40 223 C230 186 270 264 405 193 S560 180 635 118"/>
+<path opacity="0.365" d="M40 225 C230 190 270 260 405 195 S560 177 635 124"/>
+<path opacity="0.354" d="M40 227 C230 194 270 256 405 197 S560 174 635 130"/>
+<path opacity="0.343" d="M40 229 C230 198 270 252 405 199 S560 171 635 136"/>
+<path opacity="0.332" d="M40 231 C230 202 270 248 405 201 S560 168 635 142"/>
+<path opacity="0.321" d="M40 233 C230 206 270 244 405 203 S560 165 635 148"/>
+<path opacity="0.310" d="M40 235 C230 210 270 240 405 205 S560 162 635 154"/>
+<path opacity="0.299" d="M40 237 C230 214 270 236 405 207 S560 159 635 160"/>
+<path opacity="0.288" d="M40 239 C230 218 270 232 405 209 S560 156 635 166"/>
+<path opacity="0.277" d="M40 241 C230 222 270 228 405 211 S560 153 635 172"/>
+<path opacity="0.266" d="M40 243 C230 226 270 224 405 213 S560 150 635 178"/>
+<path opacity="0.255" d="M40 245 C230 230 270 220 405 215 S560 147 635 184"/>
+<path opacity="0.244" d="M40 247 C230 234 270 216 405 217 S560 144 635 190"/>
+<path opacity="0.233" d="M40 249 C230 238 270 212 405 219 S560 141 635 196"/>
+<path opacity="0.222" d="M40 251 C230 242 270 208 405 221 S560 138 635 202"/>
+<path opacity="0.211" d="M40 253 C230 246 270 204 405 223 S560 135 635 208"/>
+<path opacity="0.200" d="M40 255 C230 250 270 200 405 225 S560 132 635 214"/>
+<path opacity="0.189" d="M40 257 C230 254 270 196 405 227 S560 129 635 220"/>
+<path opacity="0.178" d="M40 259 C230 258 270 192 405 229 S560 126 635 226"/>
+<path opacity="0.167" d="M40 261 C230 262 270 188 405 231 S560 123 635 232"/>
+<path opacity="0.156" d="M40 263 C230 266 270 184 405 233 S560 120 635 238"/>
+<path opacity="0.145" d="M40 265 C230 270 270 180 405 235 S560 117 635 244"/>
+<path opacity="0.134" d="M40 267 C230 274 270 176 405 237 S560 114 635 250"/>
+<path opacity="0.123" d="M40 269 C230 278 270 172 405 239 S560 111 635 256"/>
+</g>
+<path d="M233 194C369 193 460 104 415 90S377 185 504 75" fill="none" stroke="url(#mint)" stroke-width="1.6" stroke-dasharray="5 6"/>
+<g transform="translate(472 21) scale(2.1)"><path fill="url(#paper)" d="M2 12 37 4 23 36l-6-13L31 9 13 20z"/><path fill="#36bb99" d="m14 24 4 6-6 4z"/></g>
+</svg>

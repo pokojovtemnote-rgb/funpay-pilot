@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <title>Редактирование лота — FunPay</title>
+</head>
+<body data-app-data='{"csrf-token":"csrf-test-token-001","userId":"1234567","locale":"ru"}'>
+<header class="navbar navbar-default">
+    <div class="container">
+        <div class="user-link-name">PilotSeller</div>
+    </div>
+</header>
+<main class="content">
+    <h1>Редактирование предложения</h1>
+    <form class="form-offer-editor" method="post" action="/lots/offerSave">
+        <input type="hidden" name="csrf_token" value="csrf-edit-token-777">
+        <input type="hidden" name="form_created_at" value="1765900000">
+        <input type="hidden" name="node_id" value="146">
+        <input type="hidden" name="offer_id" value="61000001">
+
+        <div class="form-group">
+            <label for="offer_desc">Описание</label>
+            <textarea class="form-control" id="offer_desc" name="offer_desc" rows="6">Аккаунт Steam, регион EU. Подробности в чате.</textarea>
+        </div>
+
+        <div class="form-group">
+            <label for="field-server">Сервер</label>
+            <select class="form-control" id="field-server" name="fields[server]">
+                <option value="1">EU</option>
+                <option value="2" selected>EU West</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="field-type">Тип товара</label>
+            <select class="form-control" id="field-type" name="fields[type]">
+                <option value="10" selected>Аккаунт</option>
+                <option value="11">Ключ</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="price">Цена</label>
+            <div class="input-group">
+                <input type="text" class="form-control" id="price" name="price" value="99.50">
+                <span class="input-group-addon">₽</span>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label for="amount">Количество</label>
+            <input type="number" class="form-control" id="amount" name="amount" value="5">
+        </div>
+
+        <div class="checkbox">
+            <label><input type="checkbox" name="active" checked> Активен</label>
+        </div>
+        <div class="checkbox">
+            <label><input type="checkbox" name="auto_delivery" value="1" checked> Автовыдача</label>
+        </div>
+        <div class="checkbox">
+            <label><input type="checkbox" name="deleted" value="1"> Удалить</label>
+        </div>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+    </form>
+</main>
+</body>
+</html>
