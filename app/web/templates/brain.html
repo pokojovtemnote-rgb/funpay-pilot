@@ -1,0 +1,49 @@
+<div class="brain stack" x-ref="brain">
+  <div class="segments assistantNav">
+    <button :aria-pressed="brainTab==='orders'" @click="brainTab='orders'">{{icon('sparkles')}}Ассистент</button>
+    <button :aria-pressed="brainTab==='settings'" @click="brainTab='settings'">{{icon('sliders-horizontal')}}Мозг ИИ</button>
+  </div>
+  {% include 'assistant.html' %}
+  <div x-show="brainTab==='settings'" class="stack">
+  <div class="between"><h3>{{icon('brain-circuit')}}Мозг ИИ</h3>
+    {{toggle('brain.enabled','brain.enabled=!brain.enabled; dirty=true','Включить ИИ')}}</div>
+  <form class="stack" autocomplete="off" @input="dirty=true" @change="dirty=true" @submit.prevent="act('brain')">
+    <label>Провайдер<select x-model="brain.provider_type">
+      <option value="local_ollama">Ollama / LM Studio</option>
+      <option value="openai_compatible">OpenAI-совместимый API</option>
+    </select></label>
+    <p class="sub amber" x-show="brain.provider_type==='openai_compatible'">Внешний провайдер получит текст чата, сведения о товарах и заказах. Проверьте адрес перед сохранением.</p>
+    <label>Адрес API<input type="url" required x-model="brain.base_url" placeholder="http://localhost:11434/v1"></label>
+    <label>Модель<input required maxlength="160" x-model="brain.model_name"></label>
+    <label>Ключ API<input type="password" autocomplete="new-password" @paste.prevent="setKey($event.clipboardData.getData('text/plain'))" @beforeinput.prevent @drop.prevent @keydown.backspace.prevent="setKey('')" :placeholder="keyStatus||brain.api_key||'Вставьте ключ при необходимости'"></label>
+    <button class="link" type="button" x-show="brain.api_key||keyStatus" @click="setKey('')">Очистить ключ</button>
+    <label>Стиль общения<select x-model="brain.tone">
+      <option value="friendly">Дружелюбный</option><option value="concise">Лаконичный</option>
+      <option value="gamer">Геймерский</option><option value="formal">Деловой</option>
+    </select></label>
+    <div class="segments"><button type="button" :aria-pressed="!brain.auto_send" @click="brain.auto_send=false; dirty=true">Только черновики</button>
+      <button type="button" :aria-pressed="brain.auto_send" @click="brain.auto_send=true; dirty=true">Автоответ</button></div>
+    <label>База знаний магазина<textarea rows="3" x-model="brain.system_prompt" maxlength="16000" placeholder="Сроки, условия и частые вопросы. Без паролей и кодов."></textarea></label>
+    <div class="pair"><label>История, шт.<input type="number" x-model.number="brain.max_history_messages" required min="1" max="50"></label>
+    <label>Задержка, с<input type="number" x-model.number="brain.reply_delay_sec" required min="0" max="60" step="0.1"></label></div>
+    <button class="primary" :disabled="!!busy||!connected||!dirty">Сохранить настройки</button>
+  </form>
+  </div>
+  <form class="stack sandbox" @submit.prevent="act('test')">
+    <h3>{{icon('flask-conical')}}AI-песочница</h3>
+    <div x-show="thread" class="between useContext">
+      <small x-text="orderCard?'Для заказа #'+orderCard.number:'Учитывать этот диалог'"></small>
+      {{toggle('useChat','useChat=!useChat; preview=null','Учитывать этот диалог')}}
+    </div>
+    <div class="examples line wrap" x-show="thread">
+      <template x-for="sample in ['Где мой заказ?','Как активировать?','Не работает']">
+        <button type="button" class="compact" @click="simulate(sample)" :disabled="!!busy||dirty" x-text="sample"></button>
+      </template>
+    </div>
+    <textarea rows="2" @input="preview=null" x-model="question" placeholder="Есть в наличии?" aria-label="Тестовый вопрос" maxlength="4000" required></textarea>
+    <small x-show="dirty">Сохраните изменения перед проверкой.</small>
+    <small x-show="!dirty">Проверка без отправки покупателю. Примеры используют этот диалог.</small>
+    <button :disabled="!!busy||!connected||dirty||!question.trim()">{{icon('play')}}<span x-text="busy==='test'?'Генерация…':'Проверить ответ'"></span></button>
+    <div x-ref="preview" x-show="preview" class="answer"><small x-text="sourceLabel(preview?.source)+' · '+preview?.elapsed_ms+' мс'"></small><p x-text="preview?.answer"></p></div>
+  </form>
+</div>

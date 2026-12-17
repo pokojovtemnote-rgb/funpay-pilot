@@ -13,7 +13,10 @@ from app.analytics.service import AnalyticsService
 from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.core.models import ActivityLog, FpAccount
+from app.funpay.ai_responder import AiResponder
+from app.funpay.bumper import Bumper
 from app.funpay.chat import AutoReplyService, ChatService
+from app.funpay.delivery import DeliveryService
 from app.funpay.client_factory import build_client_for_account
 from app.funpay.exceptions import FunPayAuthError
 from app.funpay.repricer import RepricerService
@@ -44,6 +47,8 @@ class SchedulerService:
         self._scheduler = scheduler
         self._paused = False
         self.price_lock = asyncio.Lock()
+        self.sync_lock = asyncio.Lock()
+        self._bumper = None
         self._dry_run = None
         self._started = False
         self._intervals: dict[str, int] = {}
@@ -121,6 +126,12 @@ class SchedulerService:
         assert self._chat_service is not None
         return self._chat_service
 
+    @property
+    def bumper(self) -> Bumper:
+        if self._bumper is None:
+            self._bumper = Bumper(self._get_session_factory())
+        return self._bumper
+
     def start(self) -> None:
         if self._scheduler is None:
             self._scheduler = AsyncIOScheduler(timezone="UTC")
@@ -136,6 +147,7 @@ class SchedulerService:
             "repricer": repricer_interval,
             "analytics": analytics_interval,
             "chat": chat_interval,
+            "bumper": base,
         }
         self._scheduler.add_job(
             self.run_repricer_cycle,
@@ -166,6 +178,10 @@ class SchedulerService:
             max_instances=1,
             coalesce=True,
             replace_existing=True,
+        )
+        self._scheduler.add_job(
+            self.run_bump_cycle, trigger="interval", seconds=base, id="bumper",
+            name="Auto bump", max_instances=1, coalesce=True, replace_existing=True,
         )
         self._scheduler.start(paused=self._paused)
         self._started = True
@@ -247,11 +263,16 @@ class SchedulerService:
             ).scalars().all()
             return list(accounts)
 
+    async def record_account_error(self, task_name: str, account: FpAccount, exc: Exception) -> None:
+        await self._write_error_log(task_name, account.id, exc, expected_session=account.golden_key_enc)
+
     async def _write_error_log(
         self,
         task_name: str,
         account_id: int | None,
         exc: BaseException,
+        *,
+        expected_session: str | None = None,
     ) -> None:
         is_auth = isinstance(exc, FunPayAuthError)
         event_type = "funpay_auth_error" if is_auth else f"{task_name}_error"
@@ -259,15 +280,23 @@ class SchedulerService:
         try:
             async with self._get_session_factory()() as session:
                 if is_auth and account_id is not None:
-                    await session.execute(update(FpAccount).where(FpAccount.id == account_id)
-                                          .values(is_active=False, last_checked_at=datetime.now(timezone.utc)))
+                    # A reconnect rotates the ciphertext. An old request must
+                    # never deactivate a freshly verified replacement session.
+                    statement = update(FpAccount).where(FpAccount.id == account_id)
+                    if expected_session is not None:
+                        statement = statement.where(FpAccount.golden_key_enc == expected_session)
+                    changed = await session.execute(statement.values(
+                        is_active=False, last_checked_at=datetime.now(timezone.utc)
+                    ))
+                    if not changed.rowcount:
+                        return
                 session.add(
                     ActivityLog(
                         account_id=account_id,
                         level="ERROR",
                         event_type=event_type,
                         message=(
-                            f"Ошибка фоновой задачи «{task_name}»: "
+                            f"Ошибка операции «{task_name}» · "
                             f"{exc.__class__.__name__}"
                         ),
                         reason=reason,
@@ -311,10 +340,8 @@ class SchedulerService:
             try:
                 client = self._client_factory(account)
                 await runner(account, client)
-            except FunPayAuthError as exc:
-                await self._write_error_log(task_name, account.id, exc)
             except Exception as exc:  # noqa: BLE001
-                await self._write_error_log(task_name, account.id, exc)
+                await self.record_account_error(task_name, account, exc)
             finally:
                 if client is not None:
                     try:
@@ -338,13 +365,26 @@ class SchedulerService:
             async with self.price_lock:
                 await self._run_guarded("repricer", inner)
 
+    async def run_bump_cycle(self) -> None:
+        if self._paused:
+            return
+
+        async def runner(account, client):
+            await self.bumper.run(account.id, client, automatic=True)
+
+        await self._run_per_account("bumper", runner)
+
     async def run_analytics_cycle(self) -> None:
         if self._paused:
             return
 
         async def inner() -> None:
             async def runner(account: FpAccount, client: Any) -> None:
-                await self.analytics.sync_orders(account.id, client=client)
+                async with self.sync_lock:
+                    orders = await self.analytics.sync_orders(account.id, client=client)
+                    await DeliveryService(self._get_session_factory()).process_orders(
+                        account.id, client=client, order_ids=[order.id for order in orders]
+                    )
 
             await self._run_per_account("analytics", runner)
 
@@ -356,8 +396,13 @@ class SchedulerService:
 
         async def inner() -> None:
             async def runner(account: FpAccount, client: Any) -> None:
-                await self.chat_service.sync_account(account.id, client=client)
-                await self.auto_reply.process_pending(account.id, client=client)
+                async with self.sync_lock:
+                    await self.chat_service.sync_account(account.id, client=client)
+                # Only one responder owns the batch. Manual sync may import more
+                # messages during generation, which must wait for the next cycle.
+                ai = AiResponder(self._get_session_factory())
+                if not await ai.process_pending(account.id, client=client):
+                    await self.auto_reply.process_pending(account.id, client=client)
 
             await self._run_per_account("chat", runner)
 

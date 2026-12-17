@@ -41,6 +41,10 @@ class FunPayOrder:
     seller_payout: float
     status: str
     date_text: str | None = None
+    buyer_paid: float | None = None
+    lot_id: str | None = None
+    quantity: int = 1
+    buyer_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +278,8 @@ class SellerLot:
     subcategory_id: str
     title: str
     price: float
+    game_id: str | None = None
+    description: str = ""
 
 
 def _known_empty(container: Tag | None) -> bool:
@@ -296,6 +302,9 @@ def parse_seller_lots(html: str) -> list[SellerLot]:
     groups = soup.select(".offer-list")
     if not groups:
         raise FunPayParseError("Missing seller offer list")
+    if soup.select_one('.offer-list .pagination, .offer-list .load-more, '
+                       '.offer-list [data-load-more], a[rel="next"][href*="/users/"]'):
+        raise FunPayParseError("Incomplete seller offer list")
     result = {}
     for group in groups:
         section = group.select_one('a:not(.tc-item)[href*="/lots/"], a:not(.tc-item)[href*="/chips/"]')
@@ -319,7 +328,15 @@ def parse_seller_lots(html: str) -> list[SellerLot]:
             if re.search(r"[$€]|USD|EUR", price.get_text(), re.I):
                 raise FunPayParseError("Expected RUB")
             amount = parse_money(price.get("data-s") or price.get_text(strip=True))
-            result[lot_id] = SellerLot(lot_id, str(sub), title.get_text(" ", strip=True), amount)
+            game = row.get("data-game-id") or group.get("data-game-id")
+            if not game and section:
+                game = section.get("data-game-id")
+            details = row.select_one(".tc-desc-description, .offer-description")
+            result[lot_id] = SellerLot(
+                lot_id, str(sub), title.get_text(" ", strip=True), amount,
+                str(game) if game and str(game).isdigit() else None,
+                details.get_text(" ", strip=True) if details else "",
+            )
     return list(result.values())
 
 
@@ -493,17 +510,37 @@ def parse_orders(html: str, limit: int = 50) -> list[FunPayOrder]:
         if price_el is None:
             raise FunPayParseError("Order row has no seller payout")
         seller_payout = parse_money(price_el.get_text(" ", strip=True))
+        buyer_id = anchor.get("data-buyer-id")
+        if not buyer_id:
+            profile = anchor.select_one('.media-user-name [data-href*="/users/"], .media-user-name a[href*="/users/"]')
+            if profile:
+                link = profile.get("data-href") or profile.get("href") or ""
+                parsed_id = re.search(r"/users/(\d+)(?:/|$)", link)
+                buyer_id = parsed_id[1] if parsed_id else None
+        if buyer_id and not re.fullmatch(r"[1-9][0-9]{0,18}", buyer_id):
+            raise FunPayParseError("Invalid buyer ID")
+        paid = anchor.get("data-buyer-paid")
+        quantity = str(anchor.get("data-quantity", "1")).strip()
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", quantity):
+            raise FunPayParseError("Invalid order quantity")
 
         classes = {str(item).lower() for item in (anchor.get("class") or [])}
-        if "info" in classes:
-            status = "paid"
-        elif "warning" in classes:
+        declared = str(anchor.get("data-status") or "").strip().casefold()
+        if "warning" in classes or declared == "refunded":
             status = "refunded"
+        elif declared in {"dispute", "cancelled", "canceled", "pending", "closed", "completed"}:
+            status = declared
+        elif declared and declared != "paid":
+            raise FunPayParseError("Unrecognized order status")
         else:
-            status = "closed"
+            status = "paid" if "info" in classes or declared == "paid" else "closed"
 
         date_el = anchor.select_one(".tc-date-time")
-        date_text = date_el.get_text(" ", strip=True) if date_el is not None else None
+        date_text = None
+        if date_el is not None:
+            timestamp = date_el.select_one("time[datetime]") or date_el
+            date_text = (timestamp.get("datetime") or date_el.get("data-timestamp")
+                         or date_el.get_text(" ", strip=True))
 
         result.append(
             FunPayOrder(
@@ -513,6 +550,10 @@ def parse_orders(html: str, limit: int = 50) -> list[FunPayOrder]:
                 seller_payout=seller_payout,
                 status=status,
                 date_text=date_text,
+                buyer_paid=parse_money(paid) if paid else None,
+                lot_id=anchor.get("data-offer-id") or anchor.get("data-lot-id"),
+                quantity=int(quantity),
+                buyer_id=buyer_id,
             )
         )
     return result

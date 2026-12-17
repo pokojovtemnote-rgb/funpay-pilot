@@ -1,0 +1,18 @@
+<div x-show="panel==='search'" class="stack">
+  <label class="search">{{icon('search')}}<input x-ref="term" x-model="term" type="text" maxlength="120" placeholder="Лоты, заказы, покупатели, команды"
+    @input="find($event.target.value)" @keydown.down.prevent="moveCursor(1)" @keydown.up.prevent="moveCursor(-1)" @keydown.enter.prevent="if(!$event.isComposing)choose(results[cursor])"></label>
+  <div class="hits" x-ref="hits">
+    <template x-for="(row,i) in results" :key="i"><button :class="{pointed:i===cursor}" @mouseenter="cursor=i" @click="choose(row)">
+      <span class="truncate" x-text="row.title"></span><small x-text="row.hint"></small>{{icon('corner-down-left')}}</button></template>
+  </div>
+  <p x-show="!results.length" x-text="searching?'Ищем…':'Совпадений нет'"></p>
+  <small>↑ ↓ &nbsp; Выбрать　 Enter &nbsp; Открыть　 Esc &nbsp; Закрыть</small>
+</div>
+<template x-if="panel==='order'"><div class="stack">
+  <div class="between"><b class="num" x-text="'#'+selectedOrder.fp_order_id"></b><span class="badge" x-text="status(selectedOrder.status)[0]"></span></div>
+  <h3 x-text="selectedOrder.title"></h3>
+  <div class="between">Покупатель<b x-text="selectedOrder.buyer_username||'—'"></b></div>
+  <div class="between">Прибыль по выплате<b class="num" x-text="money(selectedOrder.net_profit)"></b></div>
+  <button class="primary orderChat" :disabled="!!busy" @click="openOrderChat(selectedOrder)">{{icon('messages-square')}}Открыть чат по заказу</button>
+  <button x-show="lots.some(l=>l.id===selectedOrder.lot_id)" @click="choose({kind:'lot',id:selectedOrder.lot_id})">Открыть лот {{icon('arrow-right')}}</button>
+</div></template>

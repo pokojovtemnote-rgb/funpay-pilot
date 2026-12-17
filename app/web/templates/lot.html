@@ -1,0 +1,68 @@
+<div class="segments drawerTabs">
+  <button type="button" :aria-pressed="section===0" @click="section=0;if(!competitors)loadRadar()">Репрайсер и радар</button>
+  <button type="button" :aria-pressed="section===1" @click="section=1; loadStock().catch(e=>notify(e.message,true))">Автовыдача (Склад)</button>
+  <button type="button" :aria-pressed="section===2" @click="section=2">AI-оптимизатор</button>
+  <button type="button" :aria-pressed="section===3" @click="section=3">Инструкция</button>
+</div>
+<div class="stack" x-show="section===0">
+  <div class="between">Репрайсер лота {{toggle('editor.enabled','editor.enabled=!editor.enabled','Репрайсер лота')}}</div>
+  <div class="pair"><label>Минимум, ₽<input type="number" min=".01" step=".01" :required="editor.enabled" x-model="editor.min"></label><label>Максимум, ₽<input type="number" min=".01" step=".01" :required="editor.enabled" x-model="editor.max"></label></div>
+  <div class="pair"><label>Шаг снижения<input type="number" :min="editor.unit==='₽' ? 0.01 : 0.001" :step="editor.unit==='₽' ? 0.01 : 0.001" :required="editor.enabled" x-model="editor.step"></label><label>Единицы<select x-model="editor.unit"><option>₽</option><option>%</option></select></label></div>
+  <label>Если конкурент ниже минимума<select x-model="editor.floor_strategy"><option value="hold_min">Держать минимум</option><option value="reset_max">Вернуться к максимуму</option></select></label>
+  {{chips('Включить слова','include_keywords')}}{{chips('Исключить слова','exclude_keywords')}}
+  <small>Добавляйте фразы через Enter или запятую.</small>
+  <div class="between amber">Dry Run для лота {{toggle('editor.dry_run','editor.dry_run=!editor.dry_run','Dry Run для лота')}}</div>
+  <div class="pair">
+    <label>Целевая позиция<select x-model.number="editor.target_position"><option value="1">Топ-1</option><option value="2">Топ-2</option><option value="3">Топ-3</option></select></label>
+    <label>Ниже медианы, %<input required type="number" min="0" max="100" step="any" x-model.number="editor.ignore_dumpers_percent"></label>
+  </div>
+  <small>Исключаем цены, которые ниже медианы больше чем на заданный процент. Ноль отключает фильтр.</small>
+  <div class="between"><div>Автоподнятие · подкатегория<br><small class="num" x-text="countdown(editor.next_bump_at)"></small></div>
+    {{toggle('editor.auto_bump_enabled','editor.auto_bump_enabled=!editor.auto_bump_enabled','Автоподнятие')}}</div>
+  <div class="between"><h3>{{icon('radar')}}Топ-5 конкурентов прямо сейчас</h3>
+    <button type="button" class="square" aria-label="Обновить радар" :disabled="!competitors&&!radarError" @click="loadRadar()">{{icon('refresh-cw')}}</button></div>
+  <small x-show="!competitors?.length" x-text="radarError||(competitors?'Предложений в категории нет':'Запрашиваем цены…')"></small>
+  <div class="scroll" x-show="competitors?.length"><table class="radar"><thead><tr><th>Товар</th><th class="right">Цена</th></tr></thead>
+    <tbody><template x-for="c in competitors||[]"><tr><td><span x-text="c.title"></span><small x-text="c.seller"></small></td><td class="num right" x-text="money(c.price)"></td></tr></template></tbody>
+  </table></div>
+</div>
+<div class="stack" x-show="section===1">
+  <div class="between">Автовыдача после оплаты {{toggle('editor.auto_delivery_enabled','editor.auto_delivery_enabled=!editor.auto_delivery_enabled','Автовыдача')}}</div>
+  <label>Шаблон выдачи<textarea rows="3" required maxlength="1500" x-model="editor.delivery_template"></textarea></label>
+  <small>Обязательно укажите {item} для товара. Можно добавить {buyer} и {order_id}.</small>
+  <div class="balances"><span>Доступно<b class="num" :class="{amber:stock?.available<3}" x-text="stock?.available??'—'"></b></span>
+    <span>В резерве<b class="num" x-text="stock?.reserved??'—'"></b></span><span>Выдано<b class="num" x-text="stock?.sold??'—'"></b></span></div>
+  <p class="warning" x-show="stock?.reserved">Проверьте доставку товаров в резерве вручную. Повторной отправки не будет.</p>
+  <label>Пополнить склад<textarea rows="3" autocomplete="off" @paste.prevent="pasteStock($event)" @beforeinput.prevent @drop.prevent
+    :placeholder="stockLines?'Строк для загрузки · '+stockLines:'Вставьте до 1000 строк из буфера обмена. Одна строка — один товар.'"></textarea></label>
+  <button type="button" :disabled="!!busy||!stockLines" @click="act('stock')">{{icon('package-plus')}}Загрузить на склад</button>
+  <h3>Последние выдачи</h3>
+  <small x-show="!stock?.sold">Выданных товаров пока нет.</small>
+  <template x-for="s in (stock?.items||[]).filter(s=>s.is_sold).sort((a,b)=>Date.parse(b.sold_at)-Date.parse(a.sold_at)).slice(0,10)" :key="s.id">
+    <div class="between"><span class="num" x-text="'**** · №'+s.id+' → #'+s.fp_order_id"></span><small x-text="time(s.sold_at,true)"></small></div></template>
+  <details x-show="stock?.items.length"><summary>Остатки и резерв</summary>
+    <template x-for="s in (stock?.items||[]).filter(s=>!s.is_sold)" :key="s.id">
+      <div class="between stockItem"><span class="num" x-text="'**** · №'+s.id"></span>
+        <small x-text="s.fp_order_id?'Резерв #'+s.fp_order_id:time(s.created_at,true)"></small>
+        <button type="button" class="square negative" x-show="!s.order_id" :disabled="!!busy" @click="act('discard',s)" aria-label="Удалить товар">{{icon('trash-2')}}</button></div>
+    </template>
+  </details>
+</div>
+<div class="stack" x-show="section===2">
+  <label>Описание для ИИ<textarea x-model="editor.description" rows="4" maxlength="8000" placeholder="Условия товара, сроки и особенности"></textarea></label>
+  <p>ИИ сравнит сохранённую карточку с пятью предложениями в подкатегории. Сохраните изменения перед анализом. Публикация на FunPay вручную.</p>
+  <button type="button" @click="act('improve')" :disabled="!!busy||editor.description!==lots.find(l=>l.id===editor.id)?.description">{{icon('sparkles')}}<span x-text="busy==='improve'?'Анализируем…':'Улучшить заголовок и описание'"></span></button>
+  <template x-for="(title,i) in improved?.titles||[]" :key="i"><div class="between answer"><b x-text="title"></b>
+    <button type="button" class="square" aria-label="Скопировать заголовок" @click="copy(title)">{{icon('copy')}}</button></div></template>
+  <div x-show="improved" class="answer"><div class="between"><h3>Описание</h3><button type="button" class="square" aria-label="Скопировать описание" @click="copy(improved.description)">{{icon('copy')}}</button></div><p x-text="improved?.description"></p></div>
+</div>
+<div class="stack" x-show="section===3">
+  <h3>{{icon('book-open')}}Инструкция для покупателя</h3>
+  <p>Ассистент использует этот текст только для заказов данного лота. Если покупатель спросит, как активировать товар, он получит сохранённую инструкцию.</p>
+  <label>Шаги и условия<textarea x-model="editor.ai_instructions" rows="10" maxlength="2500" placeholder="1. Откройте настройки аккаунта.&#10;2. Выберите раздел активации.&#10;3. Введите полученный код."></textarea></label>
+  <small>Для коротких ответов укажите условия отдельными строками по образцу ниже. Не добавляйте пароли, коды товаров и личные данные.</small>
+  <div class="answer"><small>Пример заполнения</small><p>Регион — Европа<br>Платформа — Steam<br>Срок действия — 30 дней<br>Требования — аккаунт в нужном регионе</p></div>
+  <small>Без модели ассистент ответит по указанным условиям, а для активации покажет всю инструкцию.</small>
+  <div class="answer" x-show="editor.ai_instructions"><small>Предпросмотр инструкции</small><p x-text="editor.ai_instructions"></p></div>
+</div>
+<button class="primary saveLot" :disabled="!!busy">Сохранить настройки лота</button>

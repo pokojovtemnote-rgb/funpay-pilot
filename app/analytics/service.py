@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from app.analytics.dates import order_time, shop_timezone
 from app.core.models import ActivityLog, FpAccount, Lot, Order, utcnow
 from app.funpay.client_factory import build_client_for_account
 from app.funpay.parsers import FunPayOrder
@@ -79,6 +80,7 @@ class ProfitSummary:
     average_margin_percent: float
     top_lots: list[TopLotProfit] = field(default_factory=list)
     daily: list[dict] = field(default_factory=list)
+    forecast_30d: int = 0
     currency: str = "RUB"
 
     @property
@@ -109,6 +111,7 @@ class ProfitSummary:
             "average_margin_percent": self.average_margin_percent,
             "top_lots": [lot.to_dict() for lot in self.top_lots],
             "daily": self.daily,
+            "forecast_30d": self.forecast_30d,
         }
 
     as_dict = to_dict
@@ -149,17 +152,14 @@ def _canonical_period(period: str) -> str:
 
 
 def _match_lot(order: FunPayOrder, lots: list[_LotSnapshot]) -> _LotSnapshot | None:
-    order_id = str(order.order_id or "").strip()
-    if order_id:
-        for lot in lots:
-            if lot.fp_lot_id and lot.fp_lot_id == order_id:
-                return lot
+    if order.lot_id:
+        return next((lot for lot in lots if lot.fp_lot_id == str(order.lot_id)), None)
     normalized = _normalize_title(order.title)
     if not normalized:
         return None
     exact = [lot for lot in lots if _normalize_title(lot.title) == normalized]
     if exact:
-        return exact[0]
+        return exact[0] if len(exact) == 1 else None
     partial: list[_LotSnapshot] = []
     for lot in lots:
         lot_title = _normalize_title(lot.title)
@@ -225,6 +225,7 @@ class AnalyticsService:
                 for lot in lot_rows
             ]
 
+        deliverable = {lot.id for lot in lot_rows if lot.is_active and lot.auto_delivery_enabled}
         resolved_client, should_close = await self._resolve_client(account, client)
         try:
             remote_orders = await resolved_client.get_sales_orders(limit=limit)
@@ -243,6 +244,12 @@ class AnalyticsService:
                 payout_minor = _to_minor(remote.seller_payout or 0)
                 status = str(remote.status or "unknown").strip().lower()
                 matched = _match_lot(remote, lots)
+                exact = matched is not None and (bool(remote.lot_id) or
+                    _normalize_title(remote.title) == _normalize_title(matched.title))
+                paid = _to_minor(remote.buyer_paid) if remote.buyer_paid is not None else None
+                eligible = bool(exact and matched.lot_id in deliverable and remote.quantity == 1
+                                and remote.buyer_username and status == "paid" and payout_minor > 0
+                                and (paid is None or paid >= payout_minor))
 
                 existing = (
                     await session.execute(
@@ -259,10 +266,17 @@ class AnalyticsService:
                         if matched is not None and matched.cost_price is not None
                         else 0
                     )
+                    cost *= remote.quantity
                     net_profit = payout_minor - cost
                     db_order = Order(
                         account_id=account_id,
                         fp_order_id=fp_order_id,
+                        created_at=order_time(remote.date_text, now),
+                        buyer_id=remote.buyer_id, checked_at=now, lot_verified=exact,
+                        paid_at=now if status == "paid" else None,
+                        buyer_paid=paid,
+                        quantity=remote.quantity,
+                        delivery_pending=eligible,
                         title=remote.title,
                         lot_id=matched.lot_id if matched is not None else None,
                         buyer_username=remote.buyer_username,
@@ -296,13 +310,38 @@ class AnalyticsService:
                     processed.append(db_order)
                     continue
 
+                if existing.buyer_id and remote.buyer_id and existing.buyer_id != remote.buyer_id:
+                    # Do not transfer a historical order to a different customer.
+                    existing.delivery_pending = False
+                    existing.checked_at = None
+                    continue
+                existing.checked_at = now
+                if remote.buyer_id and not existing.buyer_id:
+                    existing.buyer_id = remote.buyer_id
                 old_status = str(existing.status or "").lower()
                 status_changed = old_status != status
                 payout_changed = existing.seller_payout != payout_minor
                 had_cost = existing.cost_snapshot is not None
 
+                # The offer or buyer can be missing until payment. Only conflicting
+                # known values invalidate the pending automatic delivery.
+                first_payment = (status == "paid" and old_status in {"unknown", "pending", "created"}
+                                 and existing.paid_at is None)
+                if paid is not None:
+                    existing.buyer_paid = paid
                 if status_changed:
                     existing.status = status
+                    if first_payment:
+                        existing.paid_at = now
+                        existing.delivery_pending = eligible and existing.quantity == 1
+                        existing.quantity = remote.quantity
+                    else:
+                        existing.delivery_pending = False
+                if existing.delivery_pending and (
+                    not eligible or existing.lot_id not in (None, matched.lot_id)
+                    or (existing.buyer_username and existing.buyer_username != remote.buyer_username)
+                ):
+                    existing.delivery_pending = False
                 if payout_changed:
                     existing.seller_payout = payout_minor
                 if remote.buyer_username and existing.buyer_username != remote.buyer_username:
@@ -311,14 +350,13 @@ class AnalyticsService:
                     existing.title = remote.title
                 if existing.lot_id is None and matched is not None:
                     existing.lot_id = matched.lot_id
-                if not had_cost:
-                    existing.cost_snapshot = (
-                        int(matched.cost_price)
-                        if matched is not None and matched.cost_price is not None
-                        else 0
-                    )
+                if remote.lot_id or remote.title:
+                    existing.lot_verified = bool(exact and matched.lot_id == existing.lot_id)
+                if not had_cost or first_payment:
+                    cost = matched.cost_price if matched and existing.lot_id == matched.lot_id else None
+                    existing.cost_snapshot = int(cost or 0) * existing.quantity
                 # Себестоимость в уже учтённом заказе не переписываем — сохраняем историю.
-                if payout_changed or not had_cost or existing.net_profit is None:
+                if first_payment or payout_changed or not had_cost or existing.net_profit is None:
                     existing.net_profit = int(existing.seller_payout or 0) - int(
                         existing.cost_snapshot or 0
                     )
@@ -365,21 +403,16 @@ class AnalyticsService:
         canonical = _canonical_period(period)
         now = _as_utc(self._clock())
         assert now is not None
-        if canonical == "today":
-            cutoff = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        elif canonical == "7d":
-            cutoff = now - timedelta(days=7)
-        elif canonical == "30d":
-            cutoff = now - timedelta(days=30)
-        else:
-            cutoff = None
+        zone = shop_timezone()
+        local_today = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+        duration = {"today": 1, "7d": 7, "30d": 30}.get(canonical)
+        statement = select(Order).where(Order.account_id == account_id, Order.created_at <= now)
+        if duration:
+            start = local_today - timedelta(days=duration - 1)
+            statement = statement.where(Order.created_at >= start.astimezone(timezone.utc))
 
         async with self._session_factory() as session:
-            orders = (
-                await session.execute(
-                    select(Order).where(Order.account_id == account_id).order_by(Order.id)
-                )
-            ).scalars().all()
+            orders = (await session.scalars(statement.order_by(Order.id))).all()
             lot_titles = dict(
                 (
                     await session.execute(
@@ -393,21 +426,24 @@ class AnalyticsService:
         net_profit = 0
         paid_orders = 0
         top: dict[Any, dict[str, Any]] = {}
-        days: dict[str, int] = {}
+        days: dict[str, dict] = {}
 
         for order in orders:
             status = str(order.status or "").strip().lower()
             if status not in REVENUE_STATUSES:
                 continue
             created_at = _as_utc(order.created_at)
-            if cutoff is not None and (created_at is None or created_at < cutoff):
+            if created_at is None:
                 continue
 
             payout = int(order.seller_payout or 0)
             cost = int(order.cost_snapshot or 0)
             profit = order_profit(order)
-            day = created_at.date().isoformat()
-            days[day] = days.get(day, 0) + profit
+            day = created_at.astimezone(zone).date().isoformat()
+            totals = days.setdefault(day, {"date": day, "net_profit": 0, "revenue": 0, "orders_count": 0})
+            totals["net_profit"] += profit
+            totals["revenue"] += payout
+            totals["orders_count"] += 1
             revenue += payout
             total_cost += cost
             net_profit += profit
@@ -450,6 +486,9 @@ class AnalyticsService:
         top_lots = [TopLotProfit(**item) for item in top_items]
 
         margin = (net_profit / revenue * 100.0) if revenue > 0 else 0.0
+        if duration is None:
+            first = datetime.fromisoformat(min(days)).date() if days else local_today.date()
+            duration = (local_today.date() - first).days + 1
         return ProfitSummary(
             period=canonical,
             account_id=account_id,
@@ -459,7 +498,8 @@ class AnalyticsService:
             paid_orders_count=paid_orders,
             average_margin_percent=margin,
             top_lots=top_lots,
-            daily=[{"date": date, "net_profit": days[date]} for date in sorted(days)],
+            daily=[days[date] for date in sorted(days)],
+            forecast_30d=round(net_profit * 30 / duration),
         )
 
     async def get_profit_summary(

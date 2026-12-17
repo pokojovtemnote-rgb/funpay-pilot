@@ -7,10 +7,12 @@ from pydantic import BaseModel
 
 from app.core.database import close_db, get_session_factory, init_db
 from app.core.scheduler import SchedulerService
-from app.funpay.chat import ChatNotFoundError, ChatService
+from app.funpay.chat import ChatNotFoundError, ChatService, OutdatedDraft
 
-from app.web.api import router as api, get_scheduler_service, active_account
+from app.web.api import router as api, get_scheduler_service, Account
 from app.web.router import install_web
+from app.web.ai import router as ai
+from app.web.stock import router as stock
 
 
 @asynccontextmanager
@@ -27,9 +29,11 @@ async def lifespan(app: FastAPI):
         await close_db()
 
 
-app = FastAPI(title="funpay-pilot", lifespan=lifespan)
+app = FastAPI(title="FunPay Pilot", version="2.1.0", lifespan=lifespan)
 install_web(app)
 app.include_router(api)
+app.include_router(ai)
+app.include_router(stock)
 
 
 @app.get("/health")
@@ -66,6 +70,7 @@ async def scheduler_status(request: Request) -> dict:
 
 
 class ChatReplyRequest(BaseModel):
+    draft_ref: str | None = None
     text: str | None = None
     message: str | None = None
 
@@ -75,14 +80,17 @@ async def reply_to_chat(
     thread_id: int,
     payload: ChatReplyRequest,
     request: Request,
+    account: Account,
 ) -> dict:
     text = payload.text if payload.text is not None else payload.message
     if not isinstance(text, str) or not text.strip():
         raise HTTPException(status_code=422, detail="Reply text must not be empty")
-    account = await active_account()
     service = get_chat_service(request)
     try:
-        stored = await service.send_reply(thread_id, text, account_id=account.id)
+        stored = await service.send_reply(thread_id, text, account_id=account.id,
+                                          draft_ref=payload.draft_ref)
+    except OutdatedDraft:
+        raise HTTPException(409, "Заказ или переписка изменились. Обновите черновик перед отправкой") from None
     except ChatNotFoundError:
         raise HTTPException(status_code=404, detail="Chat thread not found") from None
     except ValueError:

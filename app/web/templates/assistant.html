@@ -1,0 +1,40 @@
+<div class="orderAssistant stack" x-show="brainTab==='orders'">
+  <div class="between"><h3>{{icon('package-search')}}Заказ покупателя</h3>
+    <small class="counter" x-text="orderCards.length"></small>
+  </div>
+  <div x-show="!thread" class="agentHint">Выберите диалог. Ассистент сопоставит вопрос с покупкой и проверит выдачу.</div>
+  <div x-show="thread&&!orderCards.length" class="agentHint">Покупок в истории нет. Синхронизируйте заказы или уточните номер у покупателя.</div>
+  <div class="orderPick" x-show="thread&&orderCards.length">
+    <select aria-label="Заказ для черновика" :disabled="!!busy" @change="choice=$event.target.value;changeChoice()">
+      <option value="" :selected="!choice">Автовыбор по переписке</option>
+      <template x-for="o in orderCards" :key="o.id"><option :value="String(o.id)" :selected="choice===String(o.id)" x-text="'#'+o.number+' · '+o.title"></option></template>
+    </select>
+    <small :class="{amber:orderConflict}" x-text="contextHint"></small>
+  </div>
+  <template x-if="orderCard"><div class="orderDetail">
+    <div class="between">
+      <b class="num" x-text="'#'+orderCard?.number"></b>
+      <span class="badge" :class="status(orderCard?.status)[1]" x-text="status(orderCard?.status)[0]"></span>
+    </div>
+    <strong x-text="orderCard?.title"></strong>
+    <small x-text="orderCard?.quantity+' шт. · '+time(orderCard?.created_at,true)"></small>
+    <div class="deliveryState line" :class="deliveryTint(orderCard)">
+      <span x-show="orderCard?.delivery==='sent'">{{icon('package-check')}}</span>
+      <span x-show="orderCard?.delivery!=='sent'">{{icon('package')}}</span>
+      <div><b x-text="deliveryLabel(orderCard)"></b>
+        <small x-show="orderCard?.delivered_at" x-text="time(orderCard?.delivered_at,true)"></small></div>
+    </div>
+    <div class="between freshness"><span class="line" :class="{amber:!orderCard?.fresh}">
+      <span class="dot"></span><span x-text="orderCard?.fresh?'Проверено '+time(orderCard?.checked_at):'Обновите статус'"></span>
+      </span><button class="link" aria-label="Обновить статус заказа" title="Синхронизировать с FunPay" :disabled="!!busy" @click="act('sync')">{{icon('refresh-cw')}}</button></div>
+  </div></template>
+  <div x-show="thread&&orderCards.length&&!orderCard" class="agentHint amber">Ассистент не станет угадывать номер. Выберите покупку вручную или подготовьте уточнение.</div>
+  <div class="quickReplies stack" x-show="thread">
+    <div class="between"><h3>Черновик</h3><span class="topic" x-show="topic&&messages.some(m=>m.direction==='incoming'&&!m.is_system)" x-text="topic"></span></div>
+    <button @click="draftFor('reply')" class="primary" :disabled="!!busy||orderConflict||current?.needs_human">{{icon('sparkles')}}<span x-text="busy==='suggest'?'Подготовка…':'Ответить по вопросу'"></span></button>
+    <button @click="draftFor('status')" :disabled="!!busy||!orderCard||orderConflict||current?.needs_human">{{icon('truck')}}Оплата и выдача</button>
+    <button @click="orderCard?.lot_id&&!orderCard?.has_instructions?editGuide():draftFor('instructions')" :disabled="!!busy||!orderCard||orderConflict||current?.needs_human">{{icon('book-open')}}<span x-text="orderCard?.lot_id&&!orderCard?.has_instructions?'Написать инструкцию':'Как использовать'"></span></button>
+    <button class="link" @click="editGuide()" x-show="orderCard?.lot_id&&orderCard?.has_instructions">{{icon('pencil-line')}}Изменить инструкцию лота</button>
+    <small x-text="current?.needs_human?'Диалог на ручном управлении. Ответьте покупателю самостоятельно.':'Статус и инструкция доступны без модели. Проверьте черновик перед отправкой.'"></small>
+  </div>
+</div>

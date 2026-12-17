@@ -4,13 +4,14 @@ import inspect
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.core.models import (
     ActivityLog,
+    AiSettings,
     AutoReplyCooldown,
     AutoReplyRule,
     ChatMessage,
@@ -19,9 +20,15 @@ from app.core.models import (
     utcnow,
 )
 from app.funpay.client_factory import build_client_for_account
+from app.funpay.delivery import DELIVERED_ITEM, stock_secrets
+from app.funpay.order_context import buyer_orders
 from app.funpay.exceptions import FunPayAuthError, FunPayError, FunPayRateLimitError
 
 ClientProvider = Callable[[FpAccount], Any | Awaitable[Any]]
+
+
+class OutdatedDraft(Exception):
+    """The order changed since the draft was generated."""
 
 
 class ChatNotFoundError(LookupError):
@@ -141,6 +148,24 @@ class ChatService:
             return produced, True
         return build_client_for_account(account), True
 
+    async def _changed_threads(self, account_id, shortcuts):
+        """Trust only a last-message ID already imported for the same conversation."""
+        markers = {str(c.last_message_id) for c in shortcuts if c.last_message_id}
+        if not markers:
+            return shortcuts
+        async with self._session_factory() as session:
+            known = set(await session.execute(
+                select(ChatThread.chat_id, ChatThread.node, ChatThread.buyer_username,
+                       ChatMessage.fp_message_id)
+                .join(ChatMessage, ChatMessage.thread_id == ChatThread.id)
+                .where(ChatThread.account_id == account_id, ChatThread.is_active.is_(True),
+                       ChatMessage.account_id == account_id, ChatMessage.fp_message_id.in_(markers))
+            ))
+        return [
+            c for c in shortcuts if not c.last_message_id or
+            (str(c.chat_id), str(c.node), c.buyer_username, str(c.last_message_id)) not in known
+        ]
+
     async def sync_account(
         self,
         account_id: int,
@@ -152,20 +177,23 @@ class ChatService:
             account = await session.get(FpAccount, account_id)
             if account is None:
                 return ChatSyncResult()
-            existing_threads = (
-                await session.execute(
-                    select(ChatThread.id).where(ChatThread.account_id == account_id)
-                )
-            ).scalars().all()
-            baseline = len(existing_threads) == 0
+            # Existing v1 accounts may have threads but no initialization flag.
+            baseline = not account.chats_initialized and not await session.scalar(
+                select(ChatThread.id).where(ChatThread.account_id == account_id).limit(1)
+            )
             account_username = str(account.fp_username or "")
             account_user_id = str(account.fp_user_id) if account.fp_user_id else ""
 
         resolved_client, should_close = await self._resolve_client(account, client)
         try:
             shortcuts = await resolved_client.get_chat_threads()
+            result = ChatSyncResult(threads_count=len(shortcuts))
             histories: dict[str, Any] = {}
             if fetch_histories:
+                if not baseline:
+                    shortcuts = await self._changed_threads(account_id, shortcuts)
+                    if not shortcuts:
+                        return result
                 for shortcut in shortcuts:
                     chat_key = str(shortcut.chat_id)
                     history = await resolved_client.get_chat_history(chat_key)
@@ -173,25 +201,41 @@ class ChatService:
                         str(msg.chat_id) != chat_key for msg in history.messages
                     ):
                         raise FunPayError("Mismatched chat history")
+                    # The history parser receives chat_key from the request. A
+                    # redirect to another conversation can still echo that key.
+                    if (shortcut.buyer_username and history.buyer_username
+                            and shortcut.buyer_username.strip().casefold()
+                            != history.buyer_username.strip().casefold()):
+                        raise FunPayError("Mismatched chat buyer")
                     histories[chat_key] = history
         finally:
             if should_close and resolved_client is not None:
                 await resolved_client.aclose()
 
         now = self._clock()
-        result = ChatSyncResult(threads_count=len(shortcuts))
         new_message_objects: list[ChatMessage] = []
 
         async with self._session_factory() as session:
-            existing_ids = set(
-                (
-                    await session.execute(
-                        select(ChatMessage.fp_message_id).where(
-                            ChatMessage.account_id == account_id
-                        )
+            goods = await stock_secrets(session, account_id)
+
+            def redact(text):
+                # FunPay echoes successful delivery messages in subsequent chat polls.
+                for value in goods:
+                    if value and value in text:
+                        text = text.replace(value, DELIVERED_ITEM)
+                return text
+
+            # Only look up IDs on the pages we are about to import. Avoid
+            # loading every message ever stored by a busy seller on each tick.
+            remote_ids = [str(m.message_id) for h in histories.values() for m in h.messages]
+            existing_ids = set()
+            for offset in range(0, len(remote_ids), 800):
+                existing_ids.update(await session.scalars(
+                    select(ChatMessage.fp_message_id).where(
+                        ChatMessage.account_id == account_id,
+                        ChatMessage.fp_message_id.in_(remote_ids[offset:offset + 800]),
                     )
-                ).scalars()
-            )
+                ))
             for shortcut in shortcuts:
                 chat_key = str(shortcut.chat_id)
                 history = histories.get(chat_key)
@@ -207,9 +251,19 @@ class ChatService:
                 engine_thread_name = shortcut.buyer_username or (
                     history.buyer_username if history is not None else ""
                 )
-                engine_buyer_id = shortcut.buyer_id or (
-                    history.buyer_id if history is not None else None
-                )
+                engine_buyer_id = history.buyer_id if history else None
+                node_parts = re.fullmatch(r"users-(\d+)-(\d+)", str(shortcut.node))
+                if node_parts and account_user_id in node_parts.groups():
+                    other = next((v for v in node_parts.groups() if v != account_user_id), None)
+                    if engine_buyer_id and other and str(engine_buyer_id) != other:
+                        raise FunPayError("Mismatched chat participant")
+                    engine_buyer_id = other
+                engine_buyer_id = engine_buyer_id or shortcut.buyer_id
+                if engine_buyer_id == account_user_id:
+                    engine_buyer_id = None
+                if (thread and engine_buyer_id and thread.buyer_id
+                        and thread.buyer_id not in (engine_buyer_id, account_user_id)):
+                    raise FunPayError("Unexpected change of chat participant")
                 if thread is None:
                     thread = ChatThread(
                         account_id=account_id,
@@ -219,7 +273,7 @@ class ChatService:
                         buyer_id=engine_buyer_id,
                         unread_count=0,
                         is_active=True,
-                        last_message_text=shortcut.last_message or None,
+                        last_message_text=redact(shortcut.last_message or "") or None,
                         last_message_at=now if shortcut.last_message else None,
                         last_synced_at=now,
                     )
@@ -251,6 +305,35 @@ class ChatService:
                     elif direction not in {"incoming", "outgoing"}:
                         raise FunPayError("Unknown chat direction")
                     is_incoming = direction == "incoming"
+                    safe_text = redact(remote_msg.text)
+                    if direction == "outgoing" and not baseline:
+                        # Bind the server echo to its local copy. Do not treat
+                        # that echo as a new manual reply to later questions.
+                        local = await session.scalar(select(ChatMessage).where(
+                            ChatMessage.thread_id == thread.id,
+                            ChatMessage.direction == "outgoing",
+                            ChatMessage.text == safe_text,
+                            ChatMessage.sent_at >= now - timedelta(days=1),
+                            (ChatMessage.fp_message_id.startswith("manual-") |
+                             ChatMessage.fp_message_id.startswith(f"auto-{account_id}-")),
+                        ).order_by(ChatMessage.id).limit(1))
+                        if local:
+                            local.is_automatic = local.fp_message_id.startswith("auto-")
+                            local.fp_message_id = fp_message_id
+                            existing_ids.add(fp_message_id)
+                            await session.flush()
+                            continue
+                    if direction == "outgoing" and not baseline and safe_text == remote_msg.text:
+                        # The seller may have replied directly on FunPay while a
+                        # draft was being prepared. Only consume earlier questions.
+                        await session.flush()
+                        await session.execute(update(ChatMessage).where(
+                            ChatMessage.thread_id == thread.id,
+                            ChatMessage.direction == "incoming",
+                            ChatMessage.auto_reply_processed.is_(False),
+                        ).values(auto_reply_processed=True))
+                        thread.ai_draft = None
+                        thread.ai_draft_meta = None
                     buyer_name = thread.buyer_username or (
                         remote_msg.author_username if is_incoming else ""
                     )
@@ -269,12 +352,12 @@ class ChatService:
                         fp_message_id=fp_message_id,
                         author_username=author_username,
                         author_id=author_id,
-                        text=remote_msg.text,
+                        text=safe_text,
                         direction=direction,
                         is_incoming=is_incoming,
                         is_system=direction == "system",
-                        is_read=not is_incoming,
-                        auto_reply_processed=True if (not is_incoming or baseline) else False,
+                        is_read=not is_incoming or (baseline and not shortcut.unread),
+                        auto_reply_processed=not is_incoming or baseline,
                         sent_at=None,
                     )
                     session.add(message)
@@ -282,7 +365,10 @@ class ChatService:
                     new_message_objects.append(message)
                     result.new_messages_count += 1
 
-                    if is_incoming:
+                    if is_incoming and not message.is_read:
+                        if not thread.needs_human:
+                            thread.ai_draft = None
+                            thread.ai_draft_meta = None
                         result.new_incoming_count += 1
                         thread.unread_count = int(thread.unread_count or 0) + 1
                         session.add(
@@ -305,16 +391,24 @@ class ChatService:
                                 is_read=False,
                             )
                         )
-                    thread.last_message_text = remote_msg.text
+                    thread.last_message_text = message.text
                     thread.last_message_at = now
 
+            if fetch_histories and not account.chats_initialized:
+                # A successful empty import is a complete baseline, too.
+                await session.execute(update(FpAccount).where(
+                    FpAccount.id == account_id
+                ).values(chats_initialized=True))
             await session.flush()
             result.new_message_ids = [int(msg.id) for msg in new_message_objects]
             await session.commit()
 
         return result
 
-    async def send_reply(self, thread_id: int, text: str, *, client=None, account_id=None) -> ChatMessage:
+    async def send_reply(
+        self, thread_id: int, text: str, *, client=None, account_id=None, automatic=False,
+        reply_to_id: int | None = None, draft_ref: str | None = None,
+    ) -> ChatMessage | None:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Reply text must not be empty")
         reply_text = text.strip()
@@ -331,6 +425,44 @@ class ChatService:
             account_id = thread.account_id
             account_username = str(account.fp_username or "") or None
             account_user_id = str(account.fp_user_id) if account.fp_user_id else None
+            incoming = (ChatMessage.thread_id == thread_id, ChatMessage.direction == "incoming",
+                        ChatMessage.is_system.is_(False))
+            latest = await session.scalar(select(func.max(ChatMessage.id)).where(*incoming)) or 0
+            meta = thread.ai_draft_meta or {}
+            if draft_ref and (draft_ref != meta.get("ref") or thread.ai_draft != reply_text):
+                raise OutdatedDraft
+            if thread.ai_draft == reply_text and meta:
+                if "message_id" in meta and (meta["message_id"] or 0) != latest:
+                    if automatic:
+                        return None
+                    raise OutdatedDraft
+                if meta.get("order_id"):
+                    cards = await buyer_orders(session, thread)
+                    card = next((c for c in cards if c.id == meta["order_id"]), None)
+                    if not card or card.revision() != meta["revision"]:
+                        thread.ai_draft = None
+                        thread.ai_draft_meta = None
+                        await session.commit()
+                        if automatic:
+                            return None
+                        raise OutdatedDraft
+            if automatic:
+                enabled = await session.scalar(select(AiSettings.id).where(
+                    AiSettings.account_id == account_id, AiSettings.enabled.is_(True),
+                    AiSettings.auto_send.is_(True),
+                ))
+                if (not enabled or not account.is_active or not thread.is_active
+                        or latest != reply_to_id or thread.ai_draft != reply_text):
+                    return None
+            else:
+                # A seller taking over cancels pending automatic replies, even if
+                # the network outcome of this manual attempt remains unknown.
+                await session.execute(update(ChatMessage).where(
+                    *incoming, ChatMessage.id <= latest, ChatMessage.auto_reply_processed.is_(False)
+                ).values(auto_reply_processed=True))
+                thread.ai_draft = None
+                thread.ai_draft_meta = None
+                await session.commit()
 
         resolved_client, should_close = await self._resolve_client(account, client)
         try:
@@ -346,11 +478,13 @@ class ChatService:
             thread = await session.get(ChatThread, thread_id)
             if thread is None:
                 raise ChatNotFoundError(f"Chat thread {thread_id} not found")
-            local_message_id = f"manual-{uuid.uuid4().hex}"
+            prefix = f"auto-{account_id}-ai" if automatic else "manual"
+            local_message_id = f"{prefix}-{uuid.uuid4().hex}"
             outgoing = ChatMessage(
                 account_id=account_id,
                 thread_id=thread.id,
                 fp_message_id=local_message_id,
+                is_automatic=automatic,
                 author_username=account_username,
                 author_id=account_user_id,
                 text=reply_text,
@@ -363,21 +497,19 @@ class ChatService:
             )
             session.add(outgoing)
 
-            incoming_messages = (
-                await session.execute(
-                    select(ChatMessage).where(
-                        ChatMessage.thread_id == thread.id,
-                        ChatMessage.direction == "incoming",
-                    )
-                )
-            ).scalars().all()
-            for incoming in incoming_messages:
-                incoming.is_read = True
-                incoming.auto_reply_processed = True
-
-            thread.unread_count = 0
-            thread.last_message_text = reply_text
-            thread.last_message_at = now
+            # Do not consume messages received during the outbound request.
+            await session.execute(update(ChatMessage).where(
+                *incoming, ChatMessage.id <= latest, ChatMessage.is_read.is_(False)
+            ).values(is_read=True))
+            thread.unread_count = await session.scalar(select(func.count(ChatMessage.id)).where(
+                *incoming, ChatMessage.is_read.is_(False),
+            ))
+            if not thread.unread_count:
+                if thread.ai_draft == reply_text:
+                    thread.ai_draft = None
+                    thread.ai_draft_meta = None
+                thread.last_message_text = reply_text
+                thread.last_message_at = now
 
             rules = (
                 await session.execute(
@@ -413,11 +545,9 @@ class ChatService:
                 ActivityLog(
                     account_id=account_id,
                     level="INFO",
-                    event_type="manual_reply_sent",
-                    message=(
-                        "Ручной ответ отправлен в чат "
-                        f"({thread.buyer_username or thread.chat_id})"
-                    ),
+                    event_type="ai_reply_sent" if automatic else "manual_reply_sent",
+                    message=("Ответ ИИ" if automatic else "Ручной ответ")
+                            + f" отправлен в чат ({thread.buyer_username or thread.chat_id})",
                     conversation_id=thread.chat_id,
                     buyer_id=thread.buyer_id,
                     details={"thread_id": thread.id, "message_id": local_message_id},
@@ -484,6 +614,33 @@ class AutoReplyService:
             account_id, sync_chats=True, dry_run=dry_run, client=client
         )
 
+    @staticmethod
+    def _match(rules, text):
+        normalized = _normalize_text(text)
+        for rule in rules:
+            if not rule.response_text.strip():
+                continue
+            for keyword in rule.trigger_keywords:
+                phrase = _normalize_text(keyword)
+                if phrase and _phrase_matches(normalized, phrase):
+                    return rule
+        return None
+
+    async def fallback_draft(self, account_id: int, thread_id: int, text: str) -> str | None:
+        async with self._session_factory() as session:
+            thread = await session.get(ChatThread, thread_id)
+            if not thread or thread.account_id != account_id or thread.needs_human:
+                return None
+            rules = await session.scalars(select(AutoReplyRule).where(
+                AutoReplyRule.account_id == account_id, AutoReplyRule.enabled.is_(True)
+            ).order_by(AutoReplyRule.priority.desc(), AutoReplyRule.id))
+            matched = self._match(rules, text)
+        if matched and not await self._check_cooldown(
+            account_id, thread.buyer_username or thread.chat_id, matched, self._clock()
+        ):
+            return matched.response_text.strip()
+        return None
+
     async def process_pending(
         self,
         account_id: int,
@@ -493,7 +650,11 @@ class AutoReplyService:
     ) -> list[AutoReplyOutcome]:
         async with self._session_factory() as session:
             account = await session.get(FpAccount, account_id)
-            if account is None:
+            if account is None or not account.is_active or await session.scalar(
+                select(AiSettings.id).where(
+                    AiSettings.account_id == account_id, AiSettings.enabled.is_(True)
+                )
+            ):
                 return []
             rules_rows = (
                 await session.execute(
@@ -522,6 +683,9 @@ class AutoReplyService:
                     .join(ChatThread, ChatMessage.thread_id == ChatThread.id)
                     .where(
                         ChatMessage.account_id == account_id,
+                        ChatThread.account_id == account_id,
+                        ChatThread.is_active.is_(True),
+                        ChatThread.needs_human.is_(False),
                         ChatMessage.direction == "incoming",
                         ChatMessage.is_system.is_(False),
                         ChatMessage.auto_reply_processed.is_(False),
@@ -558,18 +722,7 @@ class AutoReplyService:
             for item in pending:
                 buyer = (item.thread_buyer_username or item.author_username or "").strip()
                 buyer_key = buyer or item.thread_chat_id
-                normalized_text = _normalize_text(item.text)
-                matched_rule: _RuleSnapshot | None = None
-                for rule in rules:
-                    if not rule.response_text.strip():
-                        continue
-                    for keyword in rule.trigger_keywords:
-                        normalized_keyword = _normalize_text(keyword)
-                        if normalized_keyword and _phrase_matches(normalized_text, normalized_keyword):
-                            matched_rule = rule
-                            break
-                    if matched_rule is not None:
-                        break
+                matched_rule = self._match(rules, item.text)
 
                 if matched_rule is None:
                     await self._mark_processed(item.message_id)
@@ -623,6 +776,23 @@ class AutoReplyService:
                     send_client, send_client_owned = await self._resolve_client(
                         account, client
                     )
+                # Claim before POST so another worker or a lost response cannot
+                # cause a second send. A manual answer wins over a stale batch.
+                async with self._session_factory() as session:
+                    claim = await session.execute(update(ChatMessage).where(
+                        ChatMessage.id == item.message_id,
+                        ChatMessage.auto_reply_processed.is_(False),
+                        select(ChatThread.id).where(
+                            ChatThread.id == item.thread_id, ChatThread.is_active.is_(True),
+                            ChatThread.needs_human.is_(False)
+                        ).exists(),
+                        ~select(AiSettings.id).where(
+                            AiSettings.account_id == account_id, AiSettings.enabled.is_(True)
+                        ).exists(),
+                    ).values(auto_reply_processed=True))
+                    if not claim.rowcount:
+                        continue
+                    await session.commit()
                 try:
                     await send_client.send_chat_message(
                         item.thread_chat_id,
@@ -847,6 +1017,7 @@ class AutoReplyService:
                 account_id=account_id,
                 thread_id=item.thread_id,
                 fp_message_id=outgoing_id_local,
+                is_automatic=True,
                 author_username=account_username,
                 author_id=account_user_id,
                 text=rule.response_text,

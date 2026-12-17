@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy import inspect
+from sqlalchemy.schema import CreateColumn
 
 from app.core.config import get_settings
 
@@ -44,11 +45,29 @@ async def init_db(engine: AsyncEngine | None = None) -> None:
     async with target_engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         if connection.dialect.name == "sqlite":
-            columns = await connection.run_sync(lambda c: inspect(c).get_columns("price_rules"))
-            if not any(column["name"] == "dry_run" for column in columns):
-                await connection.exec_driver_sql(
-                    "ALTER TABLE price_rules ADD COLUMN dry_run BOOLEAN NOT NULL DEFAULT 0"
+            await connection.run_sync(_upgrade_sqlite)
+
+
+def _upgrade_sqlite(connection):
+    """Additive v1 → v2 migration. Use ORM defaults, never rebuild user tables."""
+    additions = {
+        "fp_accounts": ("nudge_hours", "chats_initialized"),
+        "price_rules": ("dry_run", "ignore_dumpers_percent", "target_position"),
+        "lots": ("description", "ai_instructions", "auto_delivery_enabled", "delivery_template",
+                 "auto_bump_enabled", "next_bump_at"),
+        "orders": ("buyer_id", "checked_at", "lot_verified", "delivery_pending", "nudge_sent_at", "paid_at"),
+        "chat_threads": ("needs_human", "ai_draft", "ai_draft_meta"),
+        "chat_messages": ("is_automatic",),
+    }
+    inspector = inspect(connection)
+    for table, names in additions.items():
+        existing = {column["name"] for column in inspector.get_columns(table)}
+        for name in names:
+            if name not in existing:
+                ddl = CreateColumn(Base.metadata.tables[table].c[name]).compile(
+                    dialect=connection.dialect
                 )
+                connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
 def get_engine() -> AsyncEngine:

@@ -34,7 +34,7 @@ async def automatic_message_ids(thread_id: int, account: Account, db: DB) -> lis
         ChatMessage.account_id == account.id,
         ChatMessage.thread_id == thread_id,
         ChatMessage.direction == "outgoing",
-        ChatMessage.fp_message_id.startswith(f"auto-{account.id}-"),
+        ChatMessage.is_automatic.is_(True) | ChatMessage.fp_message_id.startswith(f"auto-{account.id}-"),
     ))
     return list(ids)
 

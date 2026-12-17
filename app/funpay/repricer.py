@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from statistics import median
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -51,6 +52,8 @@ class _RuleSnapshot:
     only_online: bool
     min_change_interval_sec: int
     last_repriced_at: datetime | None
+    ignore_dumpers_percent: float
+    target_position: int
 
 
 def _normalize(value: Any) -> str:
@@ -180,6 +183,8 @@ class RepricerService:
                     only_online=bool(rule.only_online),
                     min_change_interval_sec=int(rule.min_change_interval_sec or 0),
                     last_repriced_at=rule.last_repriced_at,
+                    ignore_dumpers_percent=rule.ignore_dumpers_percent,
+                    target_position=rule.target_position,
                 )
                 for rule, lot in rows
             ]
@@ -421,10 +426,11 @@ class RepricerService:
             old_price=snapshot.current_price,
         )
 
-        competitor_min = self._cheapest_competitor(
+        prices = self._ranked_prices(
             snapshot, competitors, fp_user_id=fp_user_id, fp_username=fp_username
         )
-        if competitor_min is None:
+        rank = snapshot.target_position
+        if rank not in (1, 2, 3) or len(prices) < rank:
             return RepriceDecision(
                 **base,
                 new_price=None,
@@ -433,6 +439,7 @@ class RepricerService:
                 competitor_price=None,
             )
 
+        competitor_min = prices[rank - 1]
         floor = max(
             int(snapshot.min_price) if snapshot.min_price is not None else 0,
             int(snapshot.cost_price) if snapshot.cost_price is not None else 0,
@@ -484,6 +491,14 @@ class RepricerService:
             else:
                 target = step_target
                 reason = "undercut"
+
+        # Never undercut the preceding position if the configured step is too big.
+        if rank > 1:
+            previous = prices[rank - 2]
+            target = max(target, previous + 1)
+            if target >= competitor_min or (max_price is not None and target > max_price):
+                return RepriceDecision(**base, action="skip", new_price=None,
+                                       reason="position_unavailable", competitor_price=competitor_min)
 
         if target <= 0 or target < floor or (max_price is not None and target > max_price):
             return RepriceDecision(
@@ -551,20 +566,20 @@ class RepricerService:
         return None, "invalid_step"
 
     @staticmethod
-    def _cheapest_competitor(
+    def _ranked_prices(
         snapshot: _RuleSnapshot,
         competitors: list[FunPayLot],
         *,
         fp_user_id: str,
         fp_username: str,
-    ) -> int | None:
+    ) -> list[int]:
         include = _normalize_keywords(snapshot.include_keywords)
         exclude = _normalize_keywords(snapshot.exclude_keywords)
         whitelist = set(_normalize_keywords(snapshot.competitor_whitelist))
         own_username = _normalize(fp_username)
         own_user_id = str(fp_user_id or "").strip()
 
-        best: int | None = None
+        prices: dict[str, int] = {}
         for lot in competitors:
             lot_id = str(lot.lot_id or "").strip()
             if not lot_id or lot_id == snapshot.fp_lot_id:
@@ -592,9 +607,14 @@ class RepricerService:
                 continue
             if price_minor <= 0:
                 continue
-            if best is None or price_minor < best:
-                best = price_minor
-        return best
+            prices[lot_id] = price_minor
+
+        ranked = sorted(prices.values())
+        if not ranked or snapshot.ignore_dumpers_percent <= 0:
+            return ranked
+        reference = Decimal(str(median(ranked)))
+        threshold = reference * (100 - Decimal(str(snapshot.ignore_dumpers_percent))) / 100
+        return [price for price in ranked if price >= threshold]
 
 
 def snapshot_rule_id(

@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Float,
     Index,
     Integer,
     Numeric,
@@ -55,6 +56,8 @@ class User(BaseModel):
 
 class FpAccount(BaseModel):
     __tablename__ = "fp_accounts"
+    nudge_hours: Mapped[int | None] = mapped_column(Integer)
+    chats_initialized: Mapped[bool] = mapped_column(default=False, server_default="0")
     __table_args__ = (
         UniqueConstraint("user_id", "fp_user_id", name="uq_fp_accounts_user_fp_user"),
     )
@@ -95,6 +98,15 @@ class FpAccount(BaseModel):
 
 class Lot(BaseModel):
     __tablename__ = "lots"
+    ai_instructions: Mapped[str] = mapped_column(Text, default="", server_default="")
+    description: Mapped[str] = mapped_column(Text, default="", server_default="")
+    auto_delivery_enabled: Mapped[bool] = mapped_column(default=False, server_default="0")
+    delivery_template: Mapped[str] = mapped_column(
+        Text, default="Спасибо за заказ #{order_id}! Ваш товар — {item}",
+        server_default="Спасибо за заказ #{order_id}! Ваш товар — {item}",
+    )
+    auto_bump_enabled: Mapped[bool] = mapped_column(default=False, server_default="0")
+    next_bump_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         UniqueConstraint("account_id", "fp_lot_id", name="uq_lots_account_fp_lot"),
         Index("ix_lots_account_subcategory", "account_id", "subcategory_id"),
@@ -124,7 +136,9 @@ class Lot(BaseModel):
 
 class PriceRule(BaseModel):
     __tablename__ = "price_rules"
-    dry_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    ignore_dumpers_percent: Mapped[float] = mapped_column(Float, default=30.0, server_default="30")
+    target_position: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     lot_id: Mapped[int] = mapped_column(
         ForeignKey("lots.id", ondelete="CASCADE"), unique=True, nullable=False
@@ -164,6 +178,13 @@ class PriceRule(BaseModel):
 
 class Order(BaseModel):
     __tablename__ = "orders"
+    buyer_id: Mapped[str | None] = mapped_column(String(64))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A partial title match may aid analytics, but must never choose a buyer's guide.
+    lot_verified: Mapped[bool | None] = mapped_column()
+    delivery_pending: Mapped[bool] = mapped_column(default=False, server_default="0")
+    nudge_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         UniqueConstraint("account_id", "fp_order_id", name="uq_orders_account_fp_order"),
         Index("ix_orders_account_status_created", "account_id", "status", "created_at"),
@@ -246,6 +267,9 @@ class ActivityLog(BaseModel):
 
 class ChatThread(BaseModel):
     __tablename__ = "chat_threads"
+    needs_human: Mapped[bool] = mapped_column(default=False, server_default="0")
+    ai_draft: Mapped[str | None] = mapped_column(Text)
+    ai_draft_meta: Mapped[dict | None] = mapped_column(JSON)
     __table_args__ = (
         UniqueConstraint("account_id", "chat_id", name="uq_chat_threads_account_chat"),
         Index("ix_chat_threads_account_active", "account_id", "is_active"),
@@ -278,6 +302,7 @@ class ChatThread(BaseModel):
 
 class ChatMessage(BaseModel):
     __tablename__ = "chat_messages"
+    is_automatic: Mapped[bool] = mapped_column(default=False, server_default="0")
     __table_args__ = (
         UniqueConstraint(
             "account_id", "fp_message_id", name="uq_chat_messages_account_fp_message"
@@ -332,3 +357,31 @@ class AutoReplyCooldown(BaseModel):
     last_replied_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+
+
+class AiSettings(BaseModel):
+    __tablename__ = "ai_settings"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("fp_accounts.id"), unique=True)
+    enabled: Mapped[bool] = mapped_column(default=False)
+    provider_type: Mapped[str] = mapped_column(default="local_ollama")
+    base_url: Mapped[str] = mapped_column(default="http://localhost:11434/v1")
+    api_key: Mapped[str | None] = mapped_column(Text)
+    model_name: Mapped[str] = mapped_column(default="llama3.2")
+    system_prompt: Mapped[str] = mapped_column(Text, default="")
+    tone: Mapped[str] = mapped_column(default="friendly")
+    auto_send: Mapped[bool] = mapped_column(default=False)
+    max_history_messages: Mapped[int] = mapped_column(default=8)
+    reply_delay_sec: Mapped[float] = mapped_column(default=2.0)
+
+
+class StockItem(BaseModel):
+    __tablename__ = "stock_items"
+    __table_args__ = (Index("ix_stock_available", "lot_id", "is_sold", "order_id"),)
+
+    lot_id: Mapped[int] = mapped_column(ForeignKey("lots.id"))
+    content: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), unique=True)
+    is_sold: Mapped[bool] = mapped_column(default=False)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), unique=True)
+    sold_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

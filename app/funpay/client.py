@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
@@ -328,6 +329,8 @@ class FunPayClient:
     async def verify_and_get_profile(self) -> FunPayProfile:
         response = await self._request("GET", "/")
         profile = parse_profile(response.text)
+        if self.user_id and str(profile.user_id) != str(self.user_id):
+            raise FunPayAuthError("Unexpected account")
         self.csrf_token = profile.csrf_token
         self.user_id = profile.user_id
         return profile
@@ -408,6 +411,56 @@ class FunPayClient:
         has_error = bool(payload.get("error")) or bool(payload.get("errors"))
         if payload.get("success") is not True or has_error:
             raise FunPayUpdateError("FunPay rejected the lot price update")
+
+    async def get_game_id(self, node_id: str) -> str:
+        node = int(node_id)
+        response = await self._request("GET", f"/lots/{node}/trade")
+        soup = BeautifulSoup(response.text, "html.parser")
+        candidates = set()
+        for el in soup.select("[data-game-id], [name=game_id]"):
+            if el.get("data-node-id") not in (None, str(node)):
+                continue
+            value = el.get("data-game-id") or el.get("value")
+            if value and value.isdigit():
+                candidates.add(value)
+        if len(candidates) != 1:
+            raise FunPayParseError("No unique game ID")
+        return candidates.pop()
+
+    async def raise_lots(self, node_id: str, game_id: str) -> int:
+        """Return remaining cooldown in seconds or zero on confirmed success."""
+        node, game = int(node_id), int(game_id)
+        if min(node, game) < 1:
+            raise ValueError("Invalid category")
+        if not self.csrf_token:
+            await self.verify_and_get_profile()
+        response = await self._request(
+            "POST", "/lots/raise",
+            data={"game_id": str(game), "node_id": str(node), "node_ids[]": str(node),
+                  "csrf_token": self.csrf_token},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise FunPayParseError("Malformed bump result") from None
+        if not isinstance(payload, dict) or payload.get("url"):
+            raise FunPayUpdateError("Unexpected bump response")
+        text = str(payload.get("msg") or payload.get("message") or payload.get("error") or "")
+        if re.search(r"подождите|через|wait|повторите", text, re.I):
+            matches = re.findall(r"(\d+)\s*(час|ч|мин|сек|hour|min|sec)", text.lower())
+            delay = sum(int(n) * (3600 if u.startswith(("ч", "h")) else
+                                 60 if u.startswith(("м", "m")) else 1) for n, u in matches)
+            if 0 < delay <= 604800:
+                return delay
+            raise FunPayParseError("Unknown bump cooldown")
+        status = str(payload.get("status") or "").lower()
+        if (payload.get("error") or payload.get("errors") or payload.get("success") is False
+                or status in {"error", "failed", "fail"}
+                or not (payload.get("success") is True or payload.get("error") is False
+                        or status in {"ok", "success"})):
+            raise FunPayUpdateError("FunPay did not confirm bump")
+        return 0
 
     async def get_sales_orders(self, limit: int = 50) -> list[FunPayOrder]:
         if isinstance(limit, bool) or not isinstance(limit, int):

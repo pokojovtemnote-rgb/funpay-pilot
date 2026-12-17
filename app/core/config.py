@@ -18,6 +18,7 @@ class Settings(BaseSettings):
 
     app_secret_key: str = Field(default="", repr=False)
     database_url: str = Field(default="sqlite+aiosqlite:///./funpay-pilot.db")
+    funpay_utc_offset_minutes: int = Field(default=180, ge=-720, le=840)
     default_check_interval_sec: int = Field(default=120, gt=0)
     repricer_interval_sec: int | None = Field(default=None, gt=0)
     analytics_sync_interval_sec: int | None = Field(default=None, gt=0)
