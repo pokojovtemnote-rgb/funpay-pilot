@@ -1,7 +1,6 @@
 import base64
 import logging
 import secrets
-from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,12 +10,13 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.core.paths import BUNDLE_DIR
 from app.core.models import ChatMessage
 from app.web.api import Account, DB
 from app.core.security import SecurityError
 from app.funpay.exceptions import FunPayAuthError, FunPayError, FunPayRateLimitError
 
-ROOT = Path(__file__).parent
+ROOT = BUNDLE_DIR / "app" / "web"
 templates = Jinja2Templates(directory=ROOT / "templates")
 router = APIRouter()
 

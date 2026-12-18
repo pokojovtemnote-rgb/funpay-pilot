@@ -1,0 +1,57 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-win.txt
+      - name: Prepare virtual environment
+        run: |
+          python -m venv .venv
+          ./.venv/Scripts/python.exe -m pip install -r requirements-win.txt
+          ./.venv/Scripts/python.exe -m pip check
+      - name: Test on Windows
+        env:
+          DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+          REPRICER_DRY_RUN: "true"
+        run: |
+          $env:APP_SECRET_KEY = ./.venv/Scripts/python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
+          $env:DASHBOARD_PASSWORD = ./.venv/Scripts/python.exe -c "import secrets; print(secrets.token_urlsafe(24))"
+          ./.venv/Scripts/python.exe -m pytest -q
+      - name: Build Windows x64
+        run: ./.venv/Scripts/python.exe -m tools.build_exe
+      - name: Check extracted application and shutdown
+        run: ./.venv/Scripts/python.exe -m tools.check_exe
+      - name: Publish verified archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $zip = "dist/FunPayPilot-$tag-win64.zip"
+          Copy-Item -LiteralPath $zip -Destination dist/FunPayPilot-win64.zip -ErrorAction Stop
+          gh release view "$tag" --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$tag" dist/FunPayPilot-win64.zip --clobber
+          } else {
+            gh release create "$tag" dist/FunPayPilot-win64.zip --verify-tag --title "FunPay Pilot $tag" --generate-notes
+          }

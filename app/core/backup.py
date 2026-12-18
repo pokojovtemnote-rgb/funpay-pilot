@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.core.database import get_engine
+from app.core.paths import DATA_DIR
 
 
 def _list(folder):
@@ -29,12 +30,12 @@ def _copy(path, folder):
         temp.unlink(missing_ok=True)
 
 
-async def backup(engine=None, folder=Path("backups")):
+async def backup(engine=None, folder=DATA_DIR / "backups"):
     url = (engine or get_engine()).url
     if url.get_backend_name() != "sqlite" or url.database in (None, "", ":memory:"):
         raise ValueError("Для копирования нужна файловая SQLite")
     return await asyncio.to_thread(_copy, Path(url.database), folder)
 
 
-async def backups(folder=Path("backups")):
+async def backups(folder=DATA_DIR / "backups"):
     return [p.name for p in await asyncio.to_thread(_list, folder)]

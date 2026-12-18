@@ -53,3 +53,5 @@ cookies*.json
 
 backups/
 *.zip
+diagnostics/
+CREDENTIALS.txt

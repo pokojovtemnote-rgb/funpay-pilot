@@ -89,6 +89,8 @@ class FunPayClient:
         self._account_key = str(account_key) if account_key else "default"
         self._max_retries = int(max_retries)
         self._max_redirects = int(max_redirects)
+        self.probe_mode = False
+        self.probe_html = None
         self.csrf_token: str | None = None
         self.user_id: str | None = None
 
@@ -205,6 +207,8 @@ class FunPayClient:
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         current_method = method.upper()
+        if self.probe_mode and current_method != "GET":
+            raise FunPayRequestError("Read-only diagnostic")
         target = self._build_url(path_or_url)
         current_params = params
         current_data = data
@@ -324,6 +328,8 @@ class FunPayClient:
             if self._is_login_url(response.url):
                 raise FunPayAuthError("FunPay session is not authenticated")
             self._reject_reflection(response.text)
+            if self.probe_mode:
+                self.probe_html = response.text
             return response
 
     async def verify_and_get_profile(self) -> FunPayProfile:
@@ -335,8 +341,8 @@ class FunPayClient:
         self.user_id = profile.user_id
         return profile
 
-    async def get_seller_lots(self) -> list[SellerLot]:
-        profile = await self.verify_and_get_profile()
+    async def get_seller_lots(self, *, profile=None) -> list[SellerLot]:
+        profile = profile or await self.verify_and_get_profile()
         if not str(profile.user_id).isdigit():
             raise FunPayParseError("Invalid profile ID")
         response = await self._request("GET", f"/users/{profile.user_id}/")
@@ -391,7 +397,7 @@ class FunPayClient:
         edit_response = await self._request(
             "GET", "/lots/offerEdit", params={"offer": str(lot_id_int)}
         )
-        form: OfferEditForm = parse_offer_edit_form(edit_response.text)
+        form: OfferEditForm = parse_offer_edit_form(edit_response.text, check_hidden=self.probe_mode)
 
         values = dict(form.fields)
         if values["offer_id"] != str(lot_id_int):

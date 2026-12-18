@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -10,9 +11,11 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy import inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateColumn
 
 from app.core.config import get_settings
+from app.core.paths import DATA_DIR
 
 
 class Base(DeclarativeBase):
@@ -24,7 +27,10 @@ _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
 def create_engine(database_url: str | None = None) -> AsyncEngine:
-    url = database_url or get_settings().database_url
+    url = make_url(database_url or get_settings().database_url)
+    if (url.get_backend_name() == "sqlite" and url.database and url.database != ":memory:"
+            and not url.database.startswith("file:") and not Path(url.database).is_absolute()):
+        url = url.set(database=str(DATA_DIR / url.database))
     return create_async_engine(url, echo=False, pool_pre_ping=True, hide_parameters=True)
 
 

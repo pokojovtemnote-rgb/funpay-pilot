@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
         await close_db()
 
 
-app = FastAPI(title="FunPay Pilot", version="2.2.0", lifespan=lifespan)
+app = FastAPI(title="FunPay Pilot", version="2.3.0", lifespan=lifespan)
 install_web(app)
 app.include_router(api)
 app.include_router(ai)

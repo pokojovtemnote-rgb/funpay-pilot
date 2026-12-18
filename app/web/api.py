@@ -528,3 +528,11 @@ async def read_all(db: DB):
     await db.execute(update(ActivityLog).where(await log_scope()).values(is_read=True))
     await db.commit()
     return {"unread_count": 0}
+
+
+@router.post("/account/live-probe")
+async def live_probe(account: Account, scheduler: Scheduler):
+    from app.funpay.probe import LiveProbe
+
+    async with scheduler.sync_lock, aclosing(build_client_for_account(account)) as client:
+        return await LiveProbe(client).run()

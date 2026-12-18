@@ -394,7 +394,7 @@ def parse_lots(html: str) -> list[FunPayLot]:
     return result
 
 
-def parse_offer_edit_form(html: str) -> OfferEditForm:
+def parse_offer_edit_form(html: str, *, check_hidden=False) -> OfferEditForm:
     soup = _make_soup(html)
     candidates = [form for form in soup.find_all("form")
                   if "form-offer-editor" in form.get("class", [])
@@ -449,7 +449,12 @@ def parse_offer_edit_form(html: str) -> OfferEditForm:
                     value = option.get_text(" ", strip=True)
                 fields.append((name, str(value)))
 
-    required = {"csrf_token", "offer_id", "node_id", "form_created_at", "amount", "offer_desc"}
+    hidden = {"csrf_token", "offer_id", "node_id", "form_created_at"}
+    if check_hidden:
+        for key in sorted(hidden):
+            if not form.select_one(f'input[type="hidden"][name="{key}"]'):
+                raise FunPayParseError(f"Missing hidden offer field: {key}")
+    required = hidden | {"amount", "offer_desc"}
     for key in required:
         values = [value for name, value in fields if name == key]
         if len(values) != 1 or not values[0].strip():

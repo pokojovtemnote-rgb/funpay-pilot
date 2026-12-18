@@ -200,6 +200,19 @@
   <details><summary>Где взять golden_key в Chrome/Edge</summary><ol><li>Войдите в свой аккаунт на funpay.com.</li><li>Нажмите F12 и откройте Application → Storage → Cookies.</li><li>Выберите https://funpay.com и скопируйте значение golden_key.</li><li>Вставьте его в поле ключа. Очистите буфер обмена.</li></ol></details></article>
   <article class="stack"><h3 class="amber">{{icon('flask-conical')}}Dry Run</h3><p>Общий тестовый режим блокирует изменение цен и скрытие лотов. Сообщения, выдача товаров и поднятия выполняются на FunPay.</p></article>
   <article class="stack" x-show="connected">
+    <h3>{{icon('activity')}}Диагностика живого FunPay (Read-Only)</h3>
+    <small>Проверка не меняет лоты и не пишет покупателям. Фоновые задачи продолжают работать.</small>
+    <button class="primary" @click="liveProbe()" :disabled="probing||!!busy" x-text="probing?'Проверяем…':'Проверить совместимость'"></button>
+    <div aria-live="polite"><template x-for="s in probeSteps" :key="s.step">
+      <div class="probeRow" :class="s.status">
+        <div class="between"><b x-text="probeLabel(s)"></b><small class="num" x-text="s.count+' шт. · '+s.elapsed_ms+' мс'"></small></div>
+        <small x-show="s.message" x-text="s.message"></small>
+        <small x-show="s.snapshot" x-text="'diagnostics/'+s.snapshot"></small>
+        <small x-show="s.snapshot_error">Не удалось сохранить снимок</small>
+      </div>
+    </template></div>
+  </article>
+  <article class="stack" x-show="connected">
     <div class="between">Always Online {{toggle('account.always_online_enabled',"owner('account/preferences',{always_online_enabled:!account.always_online_enabled},'PATCH')",'Всегда онлайн')}}</div>
     <div class="between">Черновики отзывов {{toggle('account.review_guard',"owner('account/preferences',{review_guard:!account.review_guard},'PATCH')",'Отзывы')}}</div>
     <button @click="owner('system/backup')">Создать копию SQLite</button>

@@ -246,6 +246,17 @@ function automation() {
 
 function ownerTools(){
   return {
+    probing:false,probeSteps:[],
+    probeLabel(s){
+      const labels={profile:'Сессия',lots:'Лоты',offerEdit:'Форма лота',market:'Витрина',orders:'Заказы',chats:'Чаты'}
+      return ({ok:'✓ ',warning:'! ',error:'× '})[s.status]+labels[s.step]
+    },
+    async liveProbe(){
+      this.probing=true;this.probeSteps=[]
+      try{this.probeSteps=(await api('account/live-probe','POST')).steps}
+      catch(e){this.notify(e.message,true)}
+      finally{this.probing=false}
+    },
     issues:[],copilot:[],promptText:'',articles:[],examples:[],blockedList:[],aiStats:{},
     articleId:null,entry:{title:'',content:'',keywords:'',lot_id:''},pendingOwner:false,
     async owner(path,body,method='POST'){

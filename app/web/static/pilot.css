@@ -365,3 +365,7 @@ main>div>.warning{margin-bottom:16px}
 .attention small,.owner p{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0}
 .owner article{padding:16px}
 .stockItem{flex-wrap:wrap}
+
+.probeRow{padding:10px 0;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+.probeRow small{display:block}
+.probeRow.ok b{color:#49d8a3}.probeRow.warning b{color:#f6bf65}.probeRow.error b{color:#ff788a}
