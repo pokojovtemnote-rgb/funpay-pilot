@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     chat_poll_interval_sec: int | None = Field(default=None, gt=0)
     repricer_dry_run: bool = True
     dashboard_password: str = Field(default="", repr=False)
-    telegram_bot_token: str = Field(default="", repr=False)
+    order_pages_per_cycle: int = Field(5, ge=1, le=100)
 
 
 @lru_cache(maxsize=1)

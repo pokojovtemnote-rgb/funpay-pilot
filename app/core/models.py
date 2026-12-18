@@ -55,6 +55,8 @@ class User(BaseModel):
 
 
 class FpAccount(BaseModel):
+    always_online_enabled: Mapped[bool] = mapped_column(default=False, server_default="0")
+    review_guard: Mapped[bool] = mapped_column(default=False, server_default="0")
     __tablename__ = "fp_accounts"
     nudge_hours: Mapped[int | None] = mapped_column(Integer)
     chats_initialized: Mapped[bool] = mapped_column(default=False, server_default="0")
@@ -97,6 +99,7 @@ class FpAccount(BaseModel):
 
 
 class Lot(BaseModel):
+    auto_deactivate_on_empty: Mapped[bool] = mapped_column(default=False, server_default="0")
     __tablename__ = "lots"
     ai_instructions: Mapped[str] = mapped_column(Text, default="", server_default="")
     description: Mapped[str] = mapped_column(Text, default="", server_default="")
@@ -135,6 +138,9 @@ class Lot(BaseModel):
 
 
 class PriceRule(BaseModel):
+    marketplace_fee_percent: Mapped[float | None]
+    withdrawal_fee_percent: Mapped[float] = mapped_column(default=0, server_default="0")
+    min_profit_rub: Mapped[float] = mapped_column(default=0, server_default="0")
     __tablename__ = "price_rules"
     dry_run: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     ignore_dumpers_percent: Mapped[float] = mapped_column(Float, default=30.0, server_default="30")
@@ -177,6 +183,9 @@ class PriceRule(BaseModel):
 
 
 class Order(BaseModel):
+    needs_human: Mapped[bool] = mapped_column(default=False, server_default="0")
+    review_rating: Mapped[int | None]
+    review_draft: Mapped[str | None]
     __tablename__ = "orders"
     buyer_id: Mapped[str | None] = mapped_column(String(64))
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -360,6 +369,8 @@ class AutoReplyCooldown(BaseModel):
 
 
 class AiSettings(BaseModel):
+    debounce_sec: Mapped[float] = mapped_column(default=5, server_default="5")
+    min_confidence_auto_send: Mapped[float] = mapped_column(default=.75, server_default="0.75")
     __tablename__ = "ai_settings"
 
     account_id: Mapped[int] = mapped_column(ForeignKey("fp_accounts.id"), unique=True)
@@ -383,5 +394,47 @@ class StockItem(BaseModel):
     content: Mapped[str] = mapped_column(Text)
     fingerprint: Mapped[str | None] = mapped_column(String(64), unique=True)
     is_sold: Mapped[bool] = mapped_column(default=False)
-    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), unique=True)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
     sold_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ShopRecord(BaseModel):
+    __abstract__ = True
+    account_id: Mapped[int] = mapped_column(ForeignKey("fp_accounts.id"), index=True)
+
+
+class BlockedBuyer(ShopRecord):
+    __tablename__ = "blocked_buyers"
+    __table_args__ = (UniqueConstraint("account_id", "buyer_username"),)
+    buyer_username: Mapped[str]
+    reason: Mapped[str] = mapped_column(default="")
+
+
+class KnowledgeEntry(ShopRecord):
+    __tablename__ = "knowledge_entries"
+    lot_id: Mapped[int | None] = mapped_column(ForeignKey("lots.id"))
+    title: Mapped[str]
+    content: Mapped[str]
+    keywords: Mapped[str] = mapped_column(default="")
+    is_active: Mapped[bool] = mapped_column(default=True)
+
+
+class AiExample(ShopRecord):
+    __tablename__ = "ai_examples"
+    question: Mapped[str]
+    answer: Mapped[str]
+
+
+class CopilotMessage(ShopRecord):
+    __tablename__ = "copilot_messages"
+    role: Mapped[str]
+    text: Mapped[str]
+    proposal: Mapped[dict | None] = mapped_column(JSON)
+    pending: Mapped[bool] = mapped_column(default=False)
+
+
+class AiMetric(ShopRecord):
+    __tablename__ = "ai_metrics"
+    outcome: Mapped[str]
+    latency_ms: Mapped[int]
+    tokens: Mapped[int | None]

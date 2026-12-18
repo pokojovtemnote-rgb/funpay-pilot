@@ -50,7 +50,7 @@ async def store(panel, market, monkeypatch):
                   buyer_username="Buyer", buyer_id="99", status="paid", checked_at=now),
         ])
         await db.commit()
-    assert (await web.post("/api/ai/settings", json={"enabled": True, "reply_delay_sec": 0})).is_success
+    assert (await web.post("/api/ai/settings", json={"enabled": True, "debounce_sec": 0, "reply_delay_sec": 0})).is_success
     monkeypatch.setattr(app.state, "chat_service", ChatService(factory), raising=False)
     model = AsyncMock(return_value="Эта версия подходит для Европы.")
     monkeypatch.setattr(AiResponder, "complete", model)
@@ -174,7 +174,8 @@ async def test_status_changes_during_model_generation_cancel_auto_send(store, ma
     await service.process_pending(1, client=client)
     client.send_chat_message.assert_not_awaited()
     await service.process_pending(1, client=client)
-    client.send_chat_message.assert_awaited_once_with("22", HANDOFF, node="33")
+    client.send_chat_message.assert_not_awaited()
+    assert (await web.get("/api/chats")).json()[0]["needs_human"]
 
 
 async def test_order_states_never_invent_delivery(store):
@@ -370,7 +371,8 @@ async def test_old_knowledge_never_sent_after_seller_updates_it(store):
     await service.process_pending(1, client=client)
     client.send_chat_message.assert_not_awaited()
     model.side_effect = None
-    model.return_value = "Только для компьютера."
+    model.return_value = json.dumps(dict(reply="Только для компьютера.", intent="pre_sale",
+                                         confidence=1, needs_human=False, summary_for_seller="Платформа"))
     await service.process_pending(1, client=client)
     client.send_chat_message.assert_awaited_once()
     assert "Только для компьютера" in client.send_chat_message.await_args.args[1]

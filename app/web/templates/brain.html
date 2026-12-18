@@ -13,6 +13,9 @@
       <option value="openai_compatible">OpenAI-совместимый API</option>
     </select></label>
     <p class="sub amber" x-show="brain.provider_type==='openai_compatible'">Внешний провайдер получит текст чата, сведения о товарах и заказах. Проверьте адрес перед сохранением.</p>
+    <div class="pair"><label>Склейка, с<input type="number" min="0" max="60" step=".1" x-model.number="brain.debounce_sec"></label>
+    <label>Порог уверенности<input type="number" min="0" max="1" step=".01" x-model.number="brain.min_confidence_auto_send"></label></div>
+    <button type="button" @click="owner('ai/ping')">Проверить сохранённую модель</button>
     <label>Адрес API<input type="url" required x-model="brain.base_url" placeholder="http://localhost:11434/v1"></label>
     <label>Модель<input required maxlength="160" x-model="brain.model_name"></label>
     <label>Ключ API<input type="password" autocomplete="new-password" @paste.prevent="setKey($event.clipboardData.getData('text/plain'))" @beforeinput.prevent @drop.prevent @keydown.backspace.prevent="setKey('')" :placeholder="keyStatus||brain.api_key||'Вставьте ключ при необходимости'"></label>

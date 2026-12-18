@@ -192,18 +192,21 @@ async def buyer_orders(db: AsyncSession, thread: ChatThread) -> tuple[OrderCard,
     available = select(spare.c.id).where(
         spare.c.lot_id == Lot.id, spare.c.order_id.is_(None), spare.c.is_sold.is_(False)
     ).exists()
+    from sqlalchemy import func
     rows = await db.execute(
         select(Order.id, Order.fp_order_id, Order.title, Order.quantity, Order.status, Order.created_at,
                Order.checked_at, Order.delivery_pending, Lot.id.label("lot_id"), Lot.title.label("lot_title"),
                Lot.description, Lot.ai_instructions, Lot.auto_delivery_enabled, Lot.is_active,
-               StockItem.id.label("reserved"), StockItem.is_sold, StockItem.sold_at, available.label("available"))
+               func.count(StockItem.id).label("reserved"),
+               (func.count(StockItem.id).filter(StockItem.is_sold.is_(True)) == Order.quantity).label("is_sold"),
+               func.max(StockItem.sold_at).label("sold_at"), available.label("available"))
         .select_from(Order)
         .outerjoin(Lot, and_(Lot.id == Order.lot_id, Lot.account_id == aid, or_(
             Order.lot_verified.is_(True),
             and_(Order.lot_verified.is_(None), Order.title == Lot.title),
         )))
         .outerjoin(StockItem, and_(StockItem.order_id == Order.id, StockItem.lot_id == Lot.id))
-        .where(Order.account_id == aid, owner)
+        .where(Order.account_id == aid, owner).group_by(Order.id)
         .order_by(Order.created_at.desc(), Order.id.desc())
     )
     settings = get_settings()

@@ -18,6 +18,8 @@ UNAVAILABLE = "Проверьте адрес, модель и ключ ИИ. О�
 
 
 class SettingsPatch(Payload):
+    debounce_sec: float = Field(5, ge=0, le=60)
+    min_confidence_auto_send: float = Field(.75, ge=0, le=1)
     enabled: bool = False
     provider_type: Literal["local_ollama", "openai_compatible"] = "local_ollama"
     base_url: str = Field("http://localhost:11434/v1", min_length=1, max_length=1024)

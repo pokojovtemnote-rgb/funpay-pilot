@@ -33,7 +33,7 @@ async def shop(monkeypatch):
                    description="EU only", current_price=5000))
         db.add(ChatThread(account_id=1, chat_id="2", node="2", buyer_username="buyer"))
         await db.flush()
-        db.add(AiSettings(account_id=1, enabled=True, reply_delay_sec=0))
+        db.add(AiSettings(account_id=1, enabled=True, debounce_sec=0, reply_delay_sec=0))
         db.add(AutoReplyRule(account_id=1, trigger_keywords=["привет"], response_text="Добрый день!"))
         db.add(ChatMessage(account_id=1, thread_id=1, fp_message_id="1", text="Привет"))
         await db.commit()
@@ -98,14 +98,14 @@ async def test_dispute_stops_all_automatic_replies(shop):
     service = AiResponder(shop, transport=httpx.MockTransport(forbidden))
     client = AsyncMock()
     await service.process_pending(1, client=client)
-    client.send_chat_message.assert_awaited_once_with("2", HANDOFF, node="2")
+    client.send_chat_message.assert_not_awaited()
     async with shop() as db:
         assert (await db.get(ChatThread, 1)).needs_human
         db.add(ChatMessage(account_id=1, thread_id=1, fp_message_id="4", text="Привет"))
         await db.commit()
     await service.process_pending(1, client=client)
     await AutoReplyService(shop).process_pending(1, client=client)
-    assert client.send_chat_message.await_count == 1
+    client.send_chat_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -67,7 +67,7 @@ async def test_empty_baseline_and_uncertain_classic_post(shop):
 async def test_manual_sync_during_generation_cannot_bypass_handoff(shop, monkeypatch, auto):
     client = await empty_then_new(shop)
     async with shop() as db:
-        db.add(AiSettings(account_id=1, enabled=True, auto_send=auto, reply_delay_sec=0))
+        db.add(AiSettings(account_id=1, enabled=True, auto_send=auto, debounce_sec=0, reply_delay_sec=0))
         await db.commit()
     scheduler = SchedulerService(shop, client_factory=lambda _: client)
 
@@ -88,11 +88,8 @@ async def test_manual_sync_during_generation_cannot_bypass_handoff(shop, monkeyp
     async with shop() as db:
         thread = await db.get(ChatThread, 1)
         assert thread.needs_human
-        assert thread.ai_draft == (None if auto else HANDOFF)
-    if auto:
-        client.send_chat_message.assert_awaited_once_with("7", HANDOFF, node="7")
-    else:
-        client.send_chat_message.assert_not_awaited()
+        assert thread.ai_draft == HANDOFF
+    client.send_chat_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -120,7 +117,7 @@ async def test_new_question_while_sending_retains_unread_state(shop):
 async def test_manual_reply_wins_while_model_generates(shop):
     client = await empty_then_new(shop)
     async with shop() as db:
-        db.add(AiSettings(account_id=1, enabled=True, auto_send=True, reply_delay_sec=0))
+        db.add(AiSettings(account_id=1, enabled=True, auto_send=True, debounce_sec=0, reply_delay_sec=0))
         await db.commit()
 
     async def generate(*args):
@@ -159,7 +156,7 @@ async def test_suggest_rejects_stale_draft(shop):
 async def test_disabling_provider_stops_disclosure_of_queued_questions(shop):
     client = await empty_then_new(shop)
     async with shop() as db:
-        db.add(AiSettings(account_id=1, enabled=True, auto_send=True, reply_delay_sec=0))
+        db.add(AiSettings(account_id=1, enabled=True, auto_send=True, debounce_sec=0, reply_delay_sec=0))
         db.add(ChatThread(account_id=1, chat_id="8", node="8", buyer_username="other"))
         await db.flush()
         db.add(ChatMessage(account_id=1, thread_id=2, fp_message_id="2", text="Другой вопрос"))
@@ -174,7 +171,11 @@ async def test_disabling_provider_stops_disclosure_of_queued_questions(shop):
     service = AiResponder(shop)
     service.complete = AsyncMock(side_effect=disable)
     await service.process_pending(1, client=client)
-    service.complete.assert_awaited_once()
+    # Up to three already in-flight conversations may finish after disabling.
+    assert 1 <= service.complete.await_count <= 2
+    before = service.complete.await_count
+    await service.process_pending(1, client=client)
+    assert service.complete.await_count == before
     client.send_chat_message.assert_not_awaited()
 
 
@@ -220,7 +221,7 @@ async def test_sync_checks_only_changed_chats_and_preserves_remote_read_state(sh
 async def test_answer_from_funpay_site_cancels_pending_reply(shop):
     client = await empty_then_new(shop)
     async with shop() as db:
-        db.add(AiSettings(account_id=1, enabled=True, auto_send=True, reply_delay_sec=0))
+        db.add(AiSettings(account_id=1, enabled=True, auto_send=True, debounce_sec=0, reply_delay_sec=0))
         await db.commit()
 
     async def during_generation(*args):

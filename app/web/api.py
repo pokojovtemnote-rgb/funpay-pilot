@@ -119,7 +119,7 @@ def public_profile(account):
         return {"is_active": False, "has_proxy": False, "golden_key": None,
                 "fp_username": None, "fp_user_id": None, "last_checked_at": None}
     key = decrypt_golden_key(account.golden_key_enc)
-    return {**fields(account, "fp_username fp_user_id is_active last_checked_at last_sync_at nudge_hours"),
+    return {**fields(account, "fp_username fp_user_id is_active last_checked_at last_sync_at always_online_enabled review_guard nudge_hours"),
             "golden_key": "****" + (key[-4:] if len(key) > 4 else ""),
             "has_proxy": bool(account.proxy_url)}
 
@@ -246,15 +246,17 @@ async def sync_lots(account: Account, scheduler: Scheduler):
 
 
 class Preferences(Payload):
-    nudge_hours: int | None = Field(ge=1, le=720)
+    always_online_enabled: bool = False
+    review_guard: bool = False
+    nudge_hours: int | None = Field(None, ge=1, le=720)
 
 
 @router.patch("/account/preferences")
 async def preferences(body: Preferences, account: Account, db: DB):
     await db.execute(update(FpAccount).where(FpAccount.id == account.id)
-                     .values(nudge_hours=body.nudge_hours))
+                     .values(**body.model_dump(exclude_unset=True)))
     await db.commit()
-    return body.model_dump()
+    return body.model_dump(exclude_unset=True)
 
 
 class Bump(Payload):
@@ -308,6 +310,10 @@ Words = Annotated[list[Annotated[str, Field(min_length=1, max_length=150)]], Fie
 
 
 class Rule(Payload):
+    only_online: bool = True
+    marketplace_fee_percent: float | None = Field(None, ge=0, le=500)
+    withdrawal_fee_percent: float = Field(0, ge=0, lt=100)
+    min_profit_rub: float = Field(0, ge=0, le=100000000)
     target_position: int = Field(1, ge=1, le=3)
     ignore_dumpers_percent: float = Field(30, ge=0, le=100)
     enabled: bool = False
@@ -326,6 +332,7 @@ class LotPatch(Rule):
     description: str = Field("", max_length=8000)
     ai_instructions: str = Field("", max_length=2500)
     category_id: str | None = Field(None, pattern=r"^[1-9][0-9]{0,15}$")
+    auto_deactivate_on_empty: bool = False
     auto_delivery_enabled: bool = False
     delivery_template: str = Field("{item}", min_length=1, max_length=1500)
     auto_bump_enabled: bool = False
@@ -337,7 +344,7 @@ class LotPatch(Rule):
 def lot_data(lot, stock_count=0):
     rule = Rule.model_validate(lot.price_rule, from_attributes=True) if lot.price_rule else Rule()
     return {**fields(lot, "id fp_lot_id title currency current_price cost_price is_active subcategory_id category_id "
-                   "description ai_instructions auto_delivery_enabled delivery_template auto_bump_enabled next_bump_at"),
+                   "description ai_instructions auto_deactivate_on_empty auto_delivery_enabled delivery_template auto_bump_enabled next_bump_at"),
             "stock_count": stock_count,
             "price_rule": rule.model_dump()}
 
@@ -421,7 +428,7 @@ async def orders(account: Account, db: DB, limit: int = Query(50, ge=1, le=500))
         Lot, (Lot.id == Order.lot_id) & (Lot.account_id == account.id)
     ).where(Order.account_id == account.id).order_by(Order.created_at.desc(), Order.id.desc()).limit(limit))
     return [{**fields(o, "id fp_order_id lot_id title buyer_username quantity currency buyer_paid "
-                      "seller_payout cost_snapshot status created_at completed_at"),
+                      "seller_payout cost_snapshot needs_human review_rating review_draft status created_at completed_at"),
              "lot_title": title,
              "net_profit": order_profit(o) if o.status.lower() in REVENUE_STATUSES else None}
             for o, title in rows]

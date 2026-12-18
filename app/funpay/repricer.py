@@ -54,6 +54,10 @@ class _RuleSnapshot:
     last_repriced_at: datetime | None
     ignore_dumpers_percent: float
     target_position: int
+    marketplace_fee_percent: float | None = None
+    withdrawal_fee_percent: float = 0
+    min_profit_rub: float = 0
+    multiplier: Decimal = Decimal(1)
 
 
 def _normalize(value: Any) -> str:
@@ -185,6 +189,9 @@ class RepricerService:
                     last_repriced_at=rule.last_repriced_at,
                     ignore_dumpers_percent=rule.ignore_dumpers_percent,
                     target_position=rule.target_position,
+                    marketplace_fee_percent=rule.marketplace_fee_percent,
+                    withdrawal_fee_percent=rule.withdrawal_fee_percent,
+                    min_profit_rub=rule.min_profit_rub,
                 )
                 for rule, lot in rows
             ]
@@ -252,7 +259,28 @@ class RepricerService:
                     )
                     continue
 
+                # Legacy adapters supply prices in payout units. FunPay needs a live anchor.
+                factor = None
+                payouts = {}
+                live_prices = hasattr(type(resolved_client), "offer_price")
+                if live_prices:
+                    for entry in group:
+                        own = next((x for x in competitors if str(x.lot_id) == entry.fp_lot_id), None)
+                        if own and own.price > 0:
+                            payout = Decimal(str(await resolved_client.offer_price(entry.fp_lot_id)))
+                            payouts[entry.fp_lot_id] = payout
+                            if payout > 0 and Decimal(str(own.price)) >= payout:
+                                factor = Decimal(str(own.price)) / payout
+                                break
+                else:
+                    factor = Decimal(1)
                 for snapshot in group:
+                    if live_prices:
+                        current = payouts.get(snapshot.fp_lot_id)
+                        if current is None:
+                            current = await resolved_client.offer_price(snapshot.fp_lot_id)
+                        snapshot = replace(snapshot, current_price=_to_minor(current),
+                                           multiplier=factor or Decimal(0))
                     decisions.append(
                         self._decide(
                             account_id,
@@ -265,6 +293,7 @@ class RepricerService:
                         )
                     )
 
+            original = {s.lot_id: s for s in snapshots}
             for index, decision in enumerate(decisions):
                 if decision.action == "dry_run":
                     await self._write_log(
@@ -301,7 +330,8 @@ class RepricerService:
                         or not lot.is_active
                         or not rule.enabled
                         or rule.dry_run
-                        or int(lot.current_price) != decision.old_price
+                        or int(lot.current_price) != original[lot.id].current_price
+                        or lot.cost_price != original[lot.id].cost_price
                     ):
                         continue
 
@@ -440,9 +470,16 @@ class RepricerService:
             )
 
         competitor_min = prices[rank - 1]
+        factor = (1 + Decimal(str(snapshot.marketplace_fee_percent)) / 100
+                  if snapshot.marketplace_fee_percent is not None else snapshot.multiplier)
+        keep = 1 - Decimal(str(snapshot.withdrawal_fee_percent)) / 100
+        if factor < 1 or keep <= 0 or (snapshot.min_profit_rub and snapshot.cost_price is None):
+            return RepriceDecision(**base, action="skip", new_price=None,
+                                   reason="unknown_basis", competitor_price=competitor_min)
+        from math import ceil
         floor = max(
             int(snapshot.min_price) if snapshot.min_price is not None else 0,
-            int(snapshot.cost_price) if snapshot.cost_price is not None else 0,
+            ceil(((snapshot.cost_price or 0) + _to_minor(snapshot.min_profit_rub)) / keep),
         )
         max_price = int(snapshot.max_price) if snapshot.max_price is not None else None
         if floor <= 0 or (max_price is not None and (max_price < floor or max_price <= 0)):
@@ -464,7 +501,7 @@ class RepricerService:
                 competitor_price=competitor_min,
             )
 
-        if competitor_min < floor:
+        if competitor_min < floor * factor:
             if strategy == "reset_max":
                 target = max_price if max_price is not None else floor
                 reason = "floor_reset_max"
@@ -482,6 +519,7 @@ class RepricerService:
                     competitor_price=competitor_min,
                 )
             assert step_target is not None
+            step_target = int(min(competitor_min - 1, step_target) / factor)
             if step_target < floor:
                 target = floor
                 reason = "clamped_min"
@@ -495,8 +533,8 @@ class RepricerService:
         # Never undercut the preceding position if the configured step is too big.
         if rank > 1:
             previous = prices[rank - 2]
-            target = max(target, previous + 1)
-            if target >= competitor_min or (max_price is not None and target > max_price):
+            target = max(target, ceil((previous + 1) / factor))
+            if target * factor >= competitor_min or (max_price is not None and target > max_price):
                 return RepriceDecision(**base, action="skip", new_price=None,
                                        reason="position_unavailable", competitor_price=competitor_min)
 

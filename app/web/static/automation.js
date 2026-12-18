@@ -243,3 +243,60 @@ function automation() {
     }
   }
 }
+
+function ownerTools(){
+  return {
+    issues:[],copilot:[],promptText:'',articles:[],examples:[],blockedList:[],aiStats:{},
+    articleId:null,entry:{title:'',content:'',keywords:'',lot_id:''},pendingOwner:false,
+    async owner(path,body,method='POST'){
+      if(this.pendingOwner)return
+      this.pendingOwner=true
+      try{
+        const result=await api(path,method,body)
+        if(this.panel==='copilot'){
+          this.copilot=(await api('ai/copilot')).reverse()
+          this.promptText=''
+        }
+        if(this.panel==='library')await this.library()
+        if(path.startsWith('ai/knowledge')){
+          this.articleId=null
+          this.entry={title:'',content:'',keywords:'',lot_id:''}
+        }
+        if(path.startsWith('stock/'))await this.loadStock()
+        this.notify(result?.latency_ms!=null?result.model+' · '+result.latency_ms+' мс':result?.name||'Готово')
+        await this.refresh()
+      }catch(e){this.notify(e.message,true)}
+      finally{this.pendingOwner=false}
+    },
+    async library(){
+      this.openPanel('library')
+      try{
+        const data=await Promise.all(['ai/knowledge','ai/examples','blacklist','ai/stats'].map(x=>api(x)))
+        ;[this.articles,this.examples,this.blockedList,this.aiStats]=data
+      }catch(e){this.notify(e.message,true)}
+    },
+    async openCopilot(){
+      if(!this.connected)return this.go(4)
+      this.openPanel('copilot')
+      try{this.copilot=(await api('ai/copilot')).reverse()}catch(e){this.notify(e.message,true)}
+    },
+    focusIssue(row){
+      if(row.kind==='buyer')return this.choose(row)
+      if(row.kind==='review')return this.notify(row.draft)
+      const lot=this.lots.find(l=>l.id===row.id)
+      if(!lot)return this.go(1)
+      if(row.kind==='cost'){this.go(1);this.query=lot.title;this.filter=0;return}
+      this.editLot(lot,1)
+      this.loadStock().catch(e=>this.notify(e.message,true))
+    },
+    editArticle(a){
+      this.articleId=a.id
+      this.entry={title:a.title,content:a.content,keywords:a.keywords,lot_id:a.lot_id||'',is_active:a.is_active}
+      this.$refs.panel.scrollTop=0
+    },
+    example(){
+      const question=this.messages.filter(m=>m.direction==='incoming').at(-1)?.text
+      if(question&&this.draft.trim())this.owner('ai/examples',{question,answer:this.draft})
+    }
+  }
+}

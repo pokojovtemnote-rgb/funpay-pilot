@@ -150,6 +150,11 @@ async def test_nudge_once_after_payment_and_never_for_human_or_unconfirmed_sync(
     await service.process_orders(1, client=fake, order_ids=[])
     assert not fake.send_chat_message.called
     await asyncio.gather(*(service.process_orders(1, client=fake, order_ids=[1]) for _ in range(2)))
+    fake.send_chat_message.assert_not_awaited()
+    async with factory() as db:
+        db.add(StockItem(lot_id=1, order_id=1, is_sold=True, content="masked"))
+        await db.commit()
+    await asyncio.gather(*(service.process_orders(1, client=fake, order_ids=[1]) for _ in range(2)))
     assert fake.send_chat_message.await_count == 1
     assert "A0" in fake.send_chat_message.await_args.args[1]
 

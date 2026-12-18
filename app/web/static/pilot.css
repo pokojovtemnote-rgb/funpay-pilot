@@ -359,3 +359,9 @@ main>div>.warning{margin-bottom:16px}
   .withBrain .brain{padding:15px}
   .drawerTabs button{font-size:11px}
 }
+
+.attention{margin-bottom:16px;max-height:205px;overflow:auto}
+.attention summary{color:#f8bd67;cursor:pointer;font-weight:600}
+.attention small,.owner p{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0}
+.owner article{padding:16px}
+.stockItem{flex-wrap:wrap}

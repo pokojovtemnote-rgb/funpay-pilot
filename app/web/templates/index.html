@@ -29,7 +29,7 @@
 <input aria-label="{{label}}" placeholder="Слово или фраза" maxlength="150" @keydown.enter.prevent="addTags('{{key}}',$el)" @blur="addTags('{{key}}',$el)" @input="if($el.value.includes(',')) addTags('{{key}}',$el)">
 </div></div>
 {%- endmacro %}
-<body x-data="pilot" @keydown.window="if(($event.ctrlKey||$event.metaKey)&&$event.code==='KeyK'){$event.preventDefault();openSearch()}" @keydown.escape.window="mobile=false; closePanel()" :class="{locked:mobile||panel}">
+<body x-data="pilot" @keydown.window="if(($event.ctrlKey||$event.metaKey)&&$event.code==='KeyK'){$event.preventDefault();openCopilot()}" @keydown.escape.window="mobile=false; closePanel()" :class="{locked:mobile||panel}">
 <noscript>Для работы панели включите JavaScript.</noscript>
 <div x-cloak x-show="mobile" class="veil mobile" @click="mobile=false"></div>
 <aside :class="{expanded:mobile}" :inert="panel!==''">
@@ -49,7 +49,8 @@
 <header class="backdrop-blur-md">
 <div class="line"><button class="square mobile" aria-label="Меню" @click="mobile=true">{{icon('menu')}}</button><h1 x-text="titles[tab]">Аналитика</h1></div>
 <div class="actions">
-<button class="launcher" @click="openSearch()" aria-label="Поиск и команды" title="Поиск и команды · Ctrl + K">{{icon('search')}}<small class="num">Ctrl K</small></button>
+<button class="launcher" @click="openSearch()" aria-label="Поиск и команды" title="Поиск и команды">{{icon('search')}}</button>
+<button title="AI-Копилот · Ctrl + K" @click="openCopilot()">{{icon('bot')}}<small class="desktop">Ctrl K</small></button>
 <button class="indicator aiStatus" @click="showBrain()" :class="{info:ai.enabled}">{{icon('sparkles')}}<span x-text="'ИИ · '+(!ai.enabled?'Выкл':ai.auto_send?'Авто':'Черновики')"></span></button>
 <button class="indicator stockBadge num" title="Доступно товаров на складе" @click="go(1)">{{icon('package')}}<span x-text="stockTotal"></span></button>
 <button class="session quiet" @click="go(4)" :title="sessionName"><span class="dot" :class="{live:connected}"></span><span x-text="sessionName"></span></button>
@@ -77,9 +78,15 @@
 <section x-show="tab===0">
   <div class="toolbar"><div class="line"><h2>Обзор продаж</h2><span class="sub desktop num" x-show="updated" x-text="'Обновлено в '+updated"></span></div>
   <div class="segments"><template x-for="[id,name] in periods"><button :aria-pressed="period===id" @click="period=id; refresh()" x-text="name"></button></template></div></div>
+  <article class="attention" x-show="connected&&issues.length">
+    <details><summary>Требует внимания · <span x-text="issues.length"></span></summary>
+    <template x-for="row in issues"><div><button class="link" @click="focusIssue(row)" x-text="row.label"></button><small x-show="row.draft" x-text="row.draft"></small></div></template>
+    </details>
+  </article>
   <div class="metrics">
-  {% for name,key,symbol,tint in [('Выручка','revenue','wallet','blue'),('Себестоимость','total_cost','package','orange'),('Чистая прибыль','net_profit','trending-up','green'),('Средняя маржа','average_margin_percent','percent','purple'),('Прогноз · 30 дней','forecast_30d','chart-spline','green')] %}
+  {% for name,key,symbol,tint in [('Выручка','revenue','wallet','blue'),('Себестоимость','total_cost','package','orange'),('Подтверждённая прибыль','confirmed_net_profit','trending-up','green'),('Средняя маржа','average_margin_percent','percent','purple'),('Прогноз · 30 дней','forecast_30d','chart-spline','green')] %}
     <article class="metric {{tint}}"><div class="line"><span class="stamp">{{icon(symbol)}}</span>{{name}}</div>
+    <small class="amber" x-show="'{{key}}'==='confirmed_net_profit'&&stats.orders_missing_cost" x-text="'Без себестоимости · '+stats.orders_missing_cost"></small>
     <strong class="num" x-text="metric('{{key}}')" {% if tint=='green' %}:class="{negative:stats.net_profit<0}"{% endif %}></strong>
     {% if key=='forecast_30d' %}<span class="sub">При текущем темпе</span>{% else %}<span class="sub" x-text="periodText"></span>{% endif %}</article>
   {% endfor %}
@@ -103,7 +110,7 @@
   </div>
   <article class="tableCard"><div class="between pad"><h3>Последние заказы <span class="counter" x-text="orders.length"></span></h3><a class="download line" x-show="connected" href="/api/orders/export.csv" download>{{icon('download')}}Скачать CSV</a></div>
   <div class="scroll"><table><thead><tr><th>Заказ</th><th>Лот</th><th>Покупатель</th><th>Статус</th><th class="right">Выплата</th><th class="right">Прибыль</th></tr></thead>
-  <tbody><template x-for="o in orders" :key="o.id"><tr><td class="num"><span x-text="'#'+o.fp_order_id"></span><small x-text="time(o.created_at,true)"></small></td><td><div class="truncate name" x-text="o.lot_title||o.title||'—'"></div></td><td><button class="link orderChat" @click="openOrderChat(o)" :disabled="!!busy" :title="'Открыть диалог по заказу #'+o.fp_order_id">{{icon('message-circle')}}<span class="truncate" x-text="o.buyer_username||'В чат'"></span></button></td><td><span class="badge" :class="status(o.status)[1]" x-text="status(o.status)[0]"></span></td><td class="right num" x-text="money(o.seller_payout)"></td><td class="right num" :class="tone(o.net_profit)" x-text="money(o.net_profit,true)"></td></tr></template></tbody></table></div>
+  <tbody><template x-for="o in orders" :key="o.id"><tr><td class="num"><span x-text="'#'+o.fp_order_id"></span><small x-text="time(o.created_at,true)"></small></td><td><div class="truncate name" x-text="o.lot_title||o.title||'—'"></div></td><td><button class="link orderChat" @click="openOrderChat(o)" :disabled="!!busy" :title="'Открыть диалог по заказу #'+o.fp_order_id">{{icon('message-circle')}}<span class="truncate" x-text="o.buyer_username||'В чат'"></span></button></td><td><span class="badge" :class="status(o.status)[1]" x-text="status(o.status)[0]"></span></td><td class="right num" x-text="money(o.seller_payout)"></td><td class="right num" :class="tone(o.net_profit)" x-text="o.net_profit==null?'—':money(o.net_profit,true)"></td></tr></template></tbody></table></div>
   <div x-show="!orders.length">{{empty('receipt-text','Заказов пока нет','Новые заказы появятся после синхронизации')}}</div></article>
 </section>
 <section x-show="tab===1" class="inventory">
@@ -124,6 +131,7 @@
 </section>
 <section x-show="tab===2">
   <div class="toolbar"><div class="segments"><button :aria-pressed="!isRules&&!brainOpen" @click="isRules=false;brainOpen=false">Диалоги</button><button :aria-pressed="isRules" @click="isRules=true;brainOpen=false">Правила</button><button class="brainButton" :aria-pressed="brainOpen" @click="openAssistant()">{{icon('sparkles')}}Ассистент</button></div>
+  <button @click="library()" :disabled="!connected">База знаний и ЧС</button>
   <button x-show="isRules" class="primary" :disabled="!connected" @click="editReply()">{{icon('plus')}}Добавить правило</button></div>
   <article class="messenger" x-show="!isRules" :class="{selected:thread,withBrain:brainOpen}">
     <div class="contacts"><label class="search">{{icon('search')}}<input type="search" x-model="buyer" placeholder="Найти покупателя"></label>
@@ -137,7 +145,7 @@
     <div class="conversation">
       <div x-show="!thread">{{empty('message-circle','Выберите диалог','Откройте переписку в списке покупателей')}}</div>
       <template x-if="thread"><div class="chat">
-        <div class="line chatTitle"><button class="square mobile" aria-label="К диалогам" @click="openChat(null)">{{icon('arrow-left')}}</button><span class="avatar" x-text="initial(current)"></span><b x-text="current?.buyer_username||'Покупатель'"></b><button class="link ml-auto" :disabled="!!busy" x-show="current?.needs_human" @click="act('resumeAI')">Вернуть ИИ</button></div>
+        <div class="line chatTitle"><button class="square mobile" aria-label="К диалогам" @click="openChat(null)">{{icon('arrow-left')}}</button><span class="avatar" x-text="initial(current)"></span><button class="link" @click="owner('blacklist',{buyer_username:current.buyer_username})">В ЧС</button><b x-text="current?.buyer_username||'Покупатель'"></b><button class="link ml-auto" :disabled="!!busy" x-show="current?.needs_human" @click="act('resumeAI')">Вернуть ИИ</button></div>
         <button class="openOrder" x-show="orderCards.length" @click="openAssistant()">{{icon('package-search')}}
           <span class="truncate" x-text="orderCard?'#'+orderCard.number+' · '+orderCard.title:'Выбрать заказ покупателя'"></span>
           <small x-text="orderCard?status(orderCard.status)[0]:orderCards.length"></small>{{icon('chevron-right')}}
@@ -149,6 +157,7 @@
           <span class="draftSource" x-show="draftSource&&!current?.needs_human" x-text="draftSource"></span>
           <span x-show="current?.needs_human" class="human">Требует внимания</span>
           <button x-show="current?.ai_draft&&draft!==current?.ai_draft&&(!choice||current?.ai_draft_meta?.order_id===Number(choice))" @click="draft=current.ai_draft" class="link">Вставить черновик</button></div>
+        <div x-show="draft" class="between"><small x-text="current?.ai_draft_meta?.summary_for_seller"></small><button class="link" @click="example()">Сохранить как эталон ответа</button></div>
         <form class="compose line" @submit.prevent="act('send')"><textarea x-ref="composer" :rows="draft.length>95?4:2" x-model="draft" :disabled="!!busy" placeholder="Сообщение…   Shift + Enter для переноса" @keydown.enter="if(!$event.shiftKey && !$event.isComposing){$event.preventDefault();act('send')}"></textarea><button class="primary" aria-label="Отправить" :disabled="!!busy||!draft.trim()">{{icon('send')}}</button></form>
       </div></template>
     </div>
@@ -189,10 +198,15 @@
   <div class="stack"><article class="stack"><h3>{{icon('lock-keyhole')}}Защита сессии</h3>
   <p>Ключ даёт доступ к вашему аккаунту. Вставляйте его только в собственной защищённой панели. Не отправляйте его в чат и не показывайте на скриншотах.</p>
   <details><summary>Где взять golden_key в Chrome/Edge</summary><ol><li>Войдите в свой аккаунт на funpay.com.</li><li>Нажмите F12 и откройте Application → Storage → Cookies.</li><li>Выберите https://funpay.com и скопируйте значение golden_key.</li><li>Вставьте его в поле ключа. Очистите буфер обмена.</li></ol></details></article>
-  <article class="stack"><h3 class="amber">{{icon('flask-conical')}}Dry Run</h3><p>Тестовый режим блокирует только изменение цен. Сообщения, выдача товаров и поднятия выполняются на FunPay.</p></article>
+  <article class="stack"><h3 class="amber">{{icon('flask-conical')}}Dry Run</h3><p>Общий тестовый режим блокирует изменение цен и скрытие лотов. Сообщения, выдача товаров и поднятия выполняются на FunPay.</p></article>
+  <article class="stack" x-show="connected">
+    <div class="between">Always Online {{toggle('account.always_online_enabled',"owner('account/preferences',{always_online_enabled:!account.always_online_enabled},'PATCH')",'Всегда онлайн')}}</div>
+    <div class="between">Черновики отзывов {{toggle('account.review_guard',"owner('account/preferences',{review_guard:!account.review_guard},'PATCH')",'Отзывы')}}</div>
+    <button @click="owner('system/backup')">Создать копию SQLite</button>
+  </article>
   <article x-show="connected"><form class="stack" @submit.prevent="act('nudge')">
     <h3>{{icon('timer')}}Подтверждение заказов</h3>
-    <p>Один раз напомнить покупателю о подтверждении оплаченного заказа. Оставьте поле пустым, чтобы отключить.</p>
+    <p>Один раз напомнить покупателю о подтверждении оплаченного и полностью выданного заказа. Оставьте поле пустым, чтобы отключить.</p>
     <label>Через сколько часов<input type="number" x-model.number="nudge" @input="nudgeDirty=true" min="1" max="720" placeholder="Отключено"></label>
     <button :disabled="!!busy||!nudgeDirty">Сохранить</button>
   </form></article></div>
@@ -203,6 +217,7 @@
  x-transition:enter="reveal" x-transition:enter-start="off" x-transition:leave="reveal" x-transition:leave-end="off">
 <div class="between panelTop"><h2 x-text="panelTitle"></h2>{{close()}}</div>
 {% include 'commands.html' %}
+{% include 'owner.html' %}
 <div x-show="panel==='news'" class="stack">
   <div class="between"><span class="sub" x-text="'Непрочитанные · '+logs.unread_count"></span><button class="link" @click="act('read')" :disabled="!!busy||!logs.unread_count">{{icon('check-check')}}Прочитать все</button></div>
   <div x-show="!logs.items.length">{{empty('bell','Новых событий нет','Здесь появятся уведомления магазина')}}</div>

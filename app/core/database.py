@@ -49,17 +49,32 @@ async def init_db(engine: AsyncEngine | None = None) -> None:
 
 
 def _upgrade_sqlite(connection):
-    """Additive v1 → v2 migration. Use ORM defaults, never rebuild user tables."""
+    """Additive upgrades plus transactional removal of the single-item constraint."""
     additions = {
-        "fp_accounts": ("nudge_hours", "chats_initialized"),
-        "price_rules": ("dry_run", "ignore_dumpers_percent", "target_position"),
-        "lots": ("description", "ai_instructions", "auto_delivery_enabled", "delivery_template",
+        "ai_settings": ("debounce_sec", "min_confidence_auto_send"),
+        "fp_accounts": ("always_online_enabled", "review_guard", "nudge_hours", "chats_initialized"),
+        "price_rules": ("marketplace_fee_percent", "withdrawal_fee_percent", "min_profit_rub", "dry_run", "ignore_dumpers_percent", "target_position"),
+        "lots": ("auto_deactivate_on_empty", "description", "ai_instructions", "auto_delivery_enabled", "delivery_template",
                  "auto_bump_enabled", "next_bump_at"),
-        "orders": ("buyer_id", "checked_at", "lot_verified", "delivery_pending", "nudge_sent_at", "paid_at"),
+        "orders": ("needs_human", "review_rating", "review_draft", "buyer_id", "checked_at", "lot_verified", "delivery_pending", "nudge_sent_at", "paid_at"),
         "chat_threads": ("needs_human", "ai_draft", "ai_draft_meta"),
         "chat_messages": ("is_automatic",),
     }
     inspector = inspect(connection)
+    # Begin DML before DDL so sqlite legacy transaction mode can roll back the rebuild.
+    if any(c["column_names"] == ["order_id"] for c in inspector.get_unique_constraints("stock_items")):
+        connection.exec_driver_sql("UPDATE stock_items SET id=id WHERE 0")
+        connection.exec_driver_sql("ALTER TABLE stock_items RENAME TO stock_v21")
+        connection.exec_driver_sql("DROP INDEX IF EXISTS ix_stock_available")
+        table = Base.metadata.tables["stock_items"]
+        table.create(connection)
+        names = ", ".join(table.columns.keys())
+        connection.exec_driver_sql(f"INSERT INTO stock_items ({names}) SELECT {names} FROM stock_v21")
+        connection.exec_driver_sql("DROP TABLE stock_v21")
+        connection.exec_driver_sql(
+            "UPDATE orders SET cost_snapshot=NULL, net_profit=NULL WHERE cost_snapshot=0 "
+            "AND NOT EXISTS (SELECT 1 FROM lots WHERE lots.id=orders.lot_id AND cost_price IS NOT NULL)"
+        )
     for table, names in additions.items():
         existing = {column["name"] for column in inspector.get_columns(table)}
         for name in names:

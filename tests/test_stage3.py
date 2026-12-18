@@ -103,6 +103,8 @@ async def test_lot_sync_patch_and_modes(panel, monkeypatch):
         rule = await db.scalar(select(PriceRule))
         assert (lot.cost_price, lot.current_price, lot.title) == (5000, 15500, "Game US")
         assert (rule.min_price, rule.max_price) == (7000, 20000)
+    monkeypatch.setattr(FunPayClient, "offer_price", AsyncMock(return_value=155))
+    await c.patch("/api/lots/1", json={"marketplace_fee_percent": 0})
     change = AsyncMock()
     monkeypatch.setattr(FunPayClient, "update_lot_price", change)
     monkeypatch.setattr(FunPayClient, "get_subcategory_lots", AsyncMock(

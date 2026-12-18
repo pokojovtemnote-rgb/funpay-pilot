@@ -1,0 +1,35 @@
+<section x-show="panel==='copilot'" class="stack owner">
+  <form class="stack" @submit.prevent="owner('ai/copilot',{question:promptText})">
+    <textarea x-model="promptText" rows="3" required maxlength="2000" placeholder="Сравни прибыль за неделю и месяц"></textarea>
+    <div class="line"><button class="primary" :disabled="pendingOwner">Спросить</button>
+      <button type="button" @click="promptText='Остатки и резервы'">Склад</button>
+      <button type="button" @click="promptText='Проблемные диалоги'">Диалоги</button></div>
+    <small>Для изменения укажите внутренний номер лота, например «Подними минималку на лот #12 на 50 ₽».</small>
+  </form>
+  <template x-for="m in copilot" :key="m.id">
+    <article><small x-text="m.role==='owner'?'Вы':m.pending?'Предпросмотр действия':'Копилот'"></small>
+      <p x-text="m.text"></p>
+      <div class="line" x-show="m.pending">
+        <button class="primary" :disabled="pendingOwner" @click="owner('ai/copilot/execute',{id:m.id,confirm:true})">Подтвердить</button>
+        <button :disabled="pendingOwner" @click="owner('ai/copilot/execute',{id:m.id,confirm:false})">Отмена</button>
+      </div>
+    </article>
+  </template>
+</section>
+<section x-show="panel==='library'" class="stack owner">
+  <small x-text="'Авто · '+aiStats.auto_sent+' / Черновики · '+aiStats.drafts+' / Эскалации · '+aiStats.needs_human+' / '+aiStats.average_latency_ms+' мс / Токены · '+(aiStats.tokens??'—')"></small>
+  <form class="stack" @submit.prevent="owner(articleId?'ai/knowledge/'+articleId:'ai/knowledge',{...entry,lot_id:Number(entry.lot_id)||null},articleId?'PUT':'POST')">
+    <h3 x-text="articleId?'Редактирование статьи':'Новая статья'"></h3>
+    <select x-model="entry.lot_id"><option value="">Весь магазин</option><template x-for="l in lots"><option :value="l.id" x-text="l.title"></option></template></select>
+    <input x-model="entry.title" placeholder="Заголовок" required>
+    <input x-model="entry.keywords" placeholder="Ключевые слова">
+    <textarea rows="3" x-model="entry.content" placeholder="Условия или инструкция" required></textarea>
+    <button class="primary">Сохранить</button>
+  </form>
+  <h3>База знаний</h3>
+  <template x-for="a in articles" :key="a.id"><article><b x-text="a.title"></b><p x-text="a.content"></p><button @click="editArticle(a)">Изменить</button><button @click="owner('ai/knowledge/'+a.id,undefined,'DELETE')">Удалить</button></article></template>
+  <h3>Эталонные ответы</h3>
+  <template x-for="a in examples" :key="a.id"><article><b x-text="a.question"></b><p x-text="a.answer"></p><button @click="owner('ai/examples/'+a.id,undefined,'DELETE')">Удалить</button></article></template>
+  <h3>Чёрный список</h3>
+  <template x-for="a in blockedList" :key="a.id"><div class="between"><span x-text="a.buyer_username+' '+a.reason"></span><button @click="owner('blacklist?buyer_username='+encodeURIComponent(a.buyer_username),undefined,'DELETE')">Убрать</button></div></template>
+</section>

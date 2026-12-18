@@ -86,6 +86,7 @@ document.addEventListener('alpine:init',()=>Alpine.data('pilot',()=>{
   const credentials={key:'',proxy:''}
   return {
     ...automation(),
+    ...ownerTools(),
     titles:['Аналитика','Лоты и репрайсер','Чат и ИИ-автопилот','Живой лог','Аккаунт и защита'],
     tab:0,mobile:false,panel:'',loading:true,busy:'',fault:'',updated:'',toasts:[],
     state:{dry_run:true},account:{},logs:{items:[],unread_count:0},frozen:false,level:'Все',cutoff:0,
@@ -139,7 +140,7 @@ document.addEventListener('alpine:init',()=>Alpine.data('pilot',()=>{
       return this.lots.filter(l=>(l.title.toLowerCase().includes(q)||l.fp_lot_id.includes(q))&&
         (this.filter===0||l.price_rule.enabled===(this.filter===1)))
     },
-    get panelTitle(){return {lot:'Настройки лота',search:'Поиск и команды',order:'Карточка заказа',news:'Уведомления',reply:this.editor.id?'Изменить автоответ':'Новый автоответ'}[this.panel]||''},
+    get panelTitle(){return {copilot:'AI-Копилот',library:'Знания и эталоны',lot:'Настройки лота',search:'Поиск и команды',order:'Карточка заказа',news:'Уведомления',reply:this.editor.id?'Изменить автоответ':'Новый автоответ'}[this.panel]||''},
     status(s){return statuses[s?.toLowerCase()]||[s,'']},
     duration(s){return s&&s%60===0?s/60+' мин':s+' с'},
     initial(c){return c?.buyer_username?.[0]?.toUpperCase()||'?'},
@@ -247,7 +248,7 @@ document.addEventListener('alpine:init',()=>Alpine.data('pilot',()=>{
         const data={}
         if(this.connected){
           const paths={lots:'lots',chats:'chats',ai:'ai/settings'}
-          if(this.tab===0) Object.assign(paths,{stats:'analytics/summary?period='+this.period,orders:'orders?limit=50'})
+          if(this.tab===0) Object.assign(paths,{stats:'analytics/summary?period='+this.period,orders:'orders?limit=50',issues:'attention'})
           if(this.tab===2){
             paths.rules='autoreplies'
             if(this.thread){
@@ -333,8 +334,10 @@ document.addEventListener('alpine:init',()=>Alpine.data('pilot',()=>{
             await api('lots/'+r.id,'PATCH',{min_price:minor(r.min),max_price:minor(r.max),
               step_rub:r.unit==='₽'?minor(r.step):null,step_percent:r.unit==='%'&&r.step!==''?r.step:null,
               include_keywords:r.include_keywords,exclude_keywords:r.exclude_keywords,
-              target_position:r.target_position,ignore_dumpers_percent:r.ignore_dumpers_percent,
-              auto_bump_enabled:r.auto_bump_enabled,auto_delivery_enabled:r.auto_delivery_enabled,
+              only_online:r.only_online,target_position:r.target_position,ignore_dumpers_percent:r.ignore_dumpers_percent,
+              marketplace_fee_percent:r.marketplace_fee_percent===''?null:r.marketplace_fee_percent,
+              withdrawal_fee_percent:r.withdrawal_fee_percent,min_profit_rub:r.min_profit_rub,
+              auto_deactivate_on_empty:r.auto_deactivate_on_empty,auto_bump_enabled:r.auto_bump_enabled,auto_delivery_enabled:r.auto_delivery_enabled,
               delivery_template:r.delivery_template,description:r.description,ai_instructions:r.ai_instructions,
               floor_strategy:r.floor_strategy,dry_run:r.dry_run,enabled:r.enabled})
             close=true;note='Настройки лота сохранены'

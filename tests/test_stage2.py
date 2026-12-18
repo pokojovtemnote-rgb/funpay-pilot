@@ -415,8 +415,8 @@ async def test_analytics_sync_links_lots_calculates_profit_and_is_idempotent(db)
     assert stored["ORD001"].cost_snapshot == 30000
     assert stored["ORD001"].net_profit == 65000
     assert stored["ORD002"].lot_id == lot_b
-    assert stored["ORD002"].cost_snapshot == 0
-    assert stored["ORD002"].net_profit == 50000
+    assert stored["ORD002"].cost_snapshot is None
+    assert stored["ORD002"].net_profit is None
     assert any(log.event_type == "order_new" and log.is_read is False for log in logs)
 
     # History of cost is preserved; repeated sync updates status without duplicates.
@@ -441,9 +441,9 @@ async def test_analytics_sync_links_lots_calculates_profit_and_is_idempotent(db)
     summary = await service.get_summary(db["account_id"], period="all")
     assert summary.revenue == 145000
     assert summary.total_cost == 30000
-    assert summary.net_profit == 115000
+    assert summary.net_profit == 65000
     assert summary.paid_orders_count == 2
-    assert summary.average_margin_percent == pytest.approx(115000 / 145000 * 100)
+    assert summary.average_margin_percent == pytest.approx(65000 / 95000 * 100)
     assert summary.top_lots[0]["title"] == "Steam аккаунт 30 дней EU"
     assert summary.top_lots[0]["net_profit"] == 65000
     assert len(summary.top_lots) == 2

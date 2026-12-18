@@ -5,9 +5,14 @@
   <button type="button" :aria-pressed="section===3" @click="section=3">Инструкция</button>
 </div>
 <div class="stack" x-show="section===0">
+  <small x-text="'Внутренний номер для Копилота · #'+editor.id"></small>
   <div class="between">Репрайсер лота {{toggle('editor.enabled','editor.enabled=!editor.enabled','Репрайсер лота')}}</div>
   <div class="pair"><label>Минимум, ₽<input type="number" min=".01" step=".01" :required="editor.enabled" x-model="editor.min"></label><label>Максимум, ₽<input type="number" min=".01" step=".01" :required="editor.enabled" x-model="editor.max"></label></div>
   <div class="pair"><label>Шаг снижения<input type="number" :min="editor.unit==='₽' ? 0.01 : 0.001" :step="editor.unit==='₽' ? 0.01 : 0.001" :required="editor.enabled" x-model="editor.step"></label><label>Единицы<select x-model="editor.unit"><option>₽</option><option>%</option></select></label></div>
+  <div class="pair"><label>Наценка, %<input type="number" min="0" max="500" step=".01" placeholder="Авто" x-model.number="editor.marketplace_fee_percent"></label>
+    <label>Вывод, %<input type="number" min="0" max="99.99" step=".01" x-model.number="editor.withdrawal_fee_percent"></label></div>
+  <label>Минимальная прибыль, ₽<input type="number" min="0" step=".01" x-model.number="editor.min_profit_rub"></label>
+  <div class="between">Только онлайн {{toggle('editor.only_online','editor.only_online=!editor.only_online','Конкуренты онлайн')}}</div>
   <label>Если конкурент ниже минимума<select x-model="editor.floor_strategy"><option value="hold_min">Держать минимум</option><option value="reset_max">Вернуться к максимуму</option></select></label>
   {{chips('Включить слова','include_keywords')}}{{chips('Исключить слова','exclude_keywords')}}
   <small>Добавляйте фразы через Enter или запятую.</small>
@@ -27,6 +32,7 @@
   </table></div>
 </div>
 <div class="stack" x-show="section===1">
+  <div class="between">Скрыть после последней выдачи {{toggle('editor.auto_deactivate_on_empty','editor.auto_deactivate_on_empty=!editor.auto_deactivate_on_empty','Скрыть пустой лот')}}</div>
   <div class="between">Автовыдача после оплаты {{toggle('editor.auto_delivery_enabled','editor.auto_delivery_enabled=!editor.auto_delivery_enabled','Автовыдача')}}</div>
   <label>Шаблон выдачи<textarea rows="3" required maxlength="1500" x-model="editor.delivery_template"></textarea></label>
   <small>Обязательно укажите {item} для товара. Можно добавить {buyer} и {order_id}.</small>
@@ -44,6 +50,8 @@
     <template x-for="s in (stock?.items||[]).filter(s=>!s.is_sold)" :key="s.id">
       <div class="between stockItem"><span class="num" x-text="'**** · №'+s.id"></span>
         <small x-text="s.fp_order_id?'Резерв #'+s.fp_order_id:time(s.created_at,true)"></small>
+        <button type="button" x-show="s.order_id" @click="confirm('Проверили, что товар не отправлен?')&&owner('stock/'+s.id+'/release')">Освободить</button>
+        <button type="button" x-show="s.order_id" @click="owner('stock/'+s.id+'/confirm-sold')">Выдан</button>
         <button type="button" class="square negative" x-show="!s.order_id" :disabled="!!busy" @click="act('discard',s)" aria-label="Удалить товар">{{icon('trash-2')}}</button></div>
     </template>
   </details>

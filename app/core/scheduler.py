@@ -183,6 +183,10 @@ class SchedulerService:
             self.run_bump_cycle, trigger="interval", seconds=base, id="bumper",
             name="Auto bump", max_instances=1, coalesce=True, replace_existing=True,
         )
+        from app.core.backup import backup
+        self._scheduler.add_job(backup, "interval", days=1, id="backup", max_instances=1)
+        self._scheduler.add_job(self.run_online, "interval", seconds=240, jitter=120,
+                                id="online", max_instances=1)
         self._scheduler.start(paused=self._paused)
         self._started = True
 
@@ -374,6 +378,14 @@ class SchedulerService:
 
         await self._run_per_account("bumper", runner)
 
+    async def run_online(self):
+        async def ping(account, client):
+            if account.always_online_enabled:
+                await client.ping()
+
+        if not self._paused:
+            await self._run_per_account("online", ping)
+
     async def run_analytics_cycle(self) -> None:
         if self._paused:
             return
@@ -382,9 +394,11 @@ class SchedulerService:
             async def runner(account: FpAccount, client: Any) -> None:
                 async with self.sync_lock:
                     orders = await self.analytics.sync_orders(account.id, client=client)
-                    await DeliveryService(self._get_session_factory()).process_orders(
-                        account.id, client=client, order_ids=[order.id for order in orders]
-                    )
+                    async with self.price_lock:
+                        service = DeliveryService(self._get_session_factory(), dry_run=self.dry_run)
+                        await service.process_orders(
+                            account.id, client=client, order_ids=[order.id for order in orders]
+                        )
 
             await self._run_per_account("analytics", runner)
 
@@ -396,12 +410,15 @@ class SchedulerService:
 
         async def inner() -> None:
             async def runner(account: FpAccount, client: Any) -> None:
-                async with self.sync_lock:
-                    await self.chat_service.sync_account(account.id, client=client)
+                async def refresh():
+                    async with self.sync_lock:
+                        await self.chat_service.sync_account(account.id, client=client)
+
+                await refresh()
                 # Only one responder owns the batch. Manual sync may import more
                 # messages during generation, which must wait for the next cycle.
                 ai = AiResponder(self._get_session_factory())
-                if not await ai.process_pending(account.id, client=client):
+                if not await ai.process_pending(account.id, client=client, refresh=refresh):
                     await self.auto_reply.process_pending(account.id, client=client)
 
             await self._run_per_account("chat", runner)

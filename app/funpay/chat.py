@@ -360,6 +360,10 @@ class ChatService:
                         auto_reply_processed=not is_incoming or baseline,
                         sent_at=None,
                     )
+                    from app.funpay.knowledge import alert, blocked
+                    if is_incoming and await blocked(session, account_id, thread.buyer_username):
+                        thread.needs_human = message.auto_reply_processed = True
+                        await alert(session, account_id, thread.buyer_username, "сообщение")
                     session.add(message)
                     existing_ids.add(fp_message_id)
                     new_message_objects.append(message)
@@ -447,6 +451,9 @@ class ChatService:
                             return None
                         raise OutdatedDraft
             if automatic:
+                from app.funpay.knowledge import blocked, unsafe
+                if thread.needs_human or unsafe(reply_text) or await blocked(session, account_id, thread.buyer_username):
+                    return None
                 enabled = await session.scalar(select(AiSettings.id).where(
                     AiSettings.account_id == account_id, AiSettings.enabled.is_(True),
                     AiSettings.auto_send.is_(True),
@@ -738,6 +745,12 @@ class AutoReplyService:
                     )
                     continue
 
+                from app.funpay.knowledge import blocked as denied, unsafe
+                async with self._session_factory() as db:
+                    if await denied(db, account_id, buyer) or unsafe(matched_rule.response_text):
+                        (await db.get(ChatThread, item.thread_id)).needs_human = True
+                        await db.commit()
+                        continue
                 blocked = await self._check_cooldown(
                     account_id, buyer_key, matched_rule, now
                 )

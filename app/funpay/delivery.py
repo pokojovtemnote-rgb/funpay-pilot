@@ -81,7 +81,8 @@ async def stock_bulk(session, lot: Lot, lines: list[str]) -> dict:
 
 
 class DeliveryService:
-    def __init__(self, session_factory, *, clock=utcnow):
+    def __init__(self, session_factory, *, clock=utcnow, dry_run=True):
+        self.dry_run = dry_run
         self.sessions = session_factory
         self.clock = clock
 
@@ -128,10 +129,13 @@ class DeliveryService:
                 Order.buyer_username == order.buyer_username, Order.lot_id == order.lot_id,
             )
             if delivery:
-                claim = claim.where(Order.quantity == 1).values(delivery_pending=False)
+                claim = claim.where(Order.quantity == order.quantity, Order.quantity > 0).values(delivery_pending=False)
             else:
                 claim = claim.where(Order.nudge_sent_at.is_(None)).values(nudge_sent_at=self.clock())
             if not (await db.execute(claim)).rowcount:
+                return
+            from app.funpay.knowledge import blocked
+            if await blocked(db, order.account_id, order.buyer_username):
                 return
             account = await db.get(FpAccount, order.account_id)
             if not account or not account.is_active:
@@ -155,22 +159,29 @@ class DeliveryService:
             if delivery:
                 if previous or not lot or not lot.is_active or not lot.auto_delivery_enabled:
                     return
-                statement = available_items(lot.id).order_by(StockItem.id).limit(1)
-                item = await db.scalar(select(StockItem).where(StockItem.id == statement.scalar_subquery()))
-                if item is None:
-                    await self._defer(db, order, "stock_empty", "Ожидается пополнение склада.")
+                items = list(await db.scalars(select(StockItem).where(
+                    StockItem.id.in_(available_items(lot.id))
+                ).order_by(StockItem.id).limit(order.quantity)))
+                if len(items) < order.quantity:
+                    thread.needs_human = True
+                    await db.execute(update(Order).where(Order.id == order.id).values(needs_human=True))
+                    await self._defer(db, order, "stock_empty",
+                                      f"Недостаточно товара: нужно {order.quantity}, в наличии {len(items)}")
                     return
                 template = validate_template(lot.delivery_template)
                 fields = {"buyer": order.buyer_username, "order_id": order.fp_order_id}
-                display_text = template.format(item=DELIVERED_ITEM, **fields)
-                text = template.format(item=decrypt_secret(item.content), **fields)
-                item.order_id = order.id
+                display_text = template.format(item="\n".join([DELIVERED_ITEM] * order.quantity), **fields)
+                text = template.format(item="\n".join(decrypt_secret(i.content) for i in items), **fields)
+                for item in items:
+                    item.order_id = order.id
                 await db.flush()
                 await check_stock(db, lot)
             else:
                 if not account.nudge_hours or (previous and not previous.is_sold):
                     return
-                if lot and lot.auto_delivery_enabled and not previous:
+                sold = await db.scalar(select(func.count()).select_from(StockItem).where(
+                    StockItem.order_id == order.id, StockItem.is_sold.is_(True)))
+                if sold != order.quantity:
                     return
                 display_text = text = (
                     f"Здравствуйте! Если вы уже получили и проверили товар по заказу "
@@ -219,3 +230,9 @@ class DeliveryService:
                 external_event_id=str(order.id),
             ))
             await db.commit()
+
+            if delivery and lot.auto_deactivate_on_empty and not self.dry_run:
+                if await db.scalar(available_items(lot.id).limit(1)) is None:
+                    await client.deactivate_lot(lot.fp_lot_id)
+                    lot.is_active = False
+                    await db.commit()

@@ -368,13 +368,25 @@ class FunPayClient:
         return text
 
     async def update_lot_price(self, lot_id: int, new_price: float) -> None:
+        await self._edit(lot_id, new_price)
+
+    async def deactivate_lot(self, lot_id):
+        await self._edit(lot_id, deactivate=True)
+
+    async def offer_price(self, lot_id):
+        return await self._edit(lot_id)
+
+    async def ping(self):
+        await self._request("GET", "/")
+
+    async def _edit(self, lot_id, new_price=None, *, deactivate=False):
         try:
             lot_id_int = int(lot_id)
         except (TypeError, ValueError):
             raise ValueError("lot_id must be a positive integer") from None
         if lot_id_int <= 0:
             raise ValueError("lot_id must be a positive integer")
-        price_text = self._format_price(new_price)
+        price_text = self._format_price(new_price) if new_price is not None else None
 
         edit_response = await self._request(
             "GET", "/lots/offerEdit", params={"offer": str(lot_id_int)}
@@ -391,6 +403,13 @@ class FunPayClient:
             for name, value in form.fields
         ]
 
+        if deactivate:
+            if not any(k in ("active", "fields[active]") for k, _ in form.fields):
+                raise FunPayParseError("Active checkbox missing")
+            updated_fields = [(k, v) for k, v in form.fields
+                              if k not in ("active", "fields[active]") or v == "0"]
+        elif price_text is None:
+            return Decimal(values[price_field].replace(",", "."))
         save_url = form.action
         try:
             save_response = await self._request(
@@ -462,13 +481,35 @@ class FunPayClient:
             raise FunPayUpdateError("FunPay did not confirm bump")
         return 0
 
-    async def get_sales_orders(self, limit: int = 50) -> list[FunPayOrder]:
+    async def get_sales_orders(self, limit: int = 1000000, *, pages=None) -> list[FunPayOrder]:
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ValueError("limit must be a non-negative integer")
         if limit < 0:
             raise ValueError("limit must be a non-negative integer")
-        response = await self._request("GET", "/orders/trade")
-        return parse_orders(response.text, limit=limit)
+        from app.core.config import get_settings
+
+        orders, seen = {}, set()
+        cursor = None
+        resume = getattr(self, "sales_cursor", None)
+        self.sales_cursor = None
+        for index in range(pages or get_settings().order_pages_per_cycle):
+            response = await self._request("GET", "/orders/trade",
+                                           params={"continue": cursor} if cursor else None)
+            for order in parse_orders(response.text, limit=limit):
+                orders.setdefault(order.order_id, order)
+                if len(orders) >= limit:
+                    return list(orders.values())
+            soup = BeautifulSoup(response.text, "html.parser")
+            field = soup.select_one('[name="continue"], [data-continue]')
+            cursor = (field.get("value") or field.get("data-continue")) if field else None
+            if not cursor or cursor in seen:
+                break
+            if index == 0 and resume:
+                cursor = resume
+            seen.add(cursor)
+        else:
+            self.sales_cursor = cursor
+        return list(orders.values())
 
     def _update_csrf_from_html(self, html: str) -> None:
         """Мягко обновить csrf-токен из data-app-data, если он есть на странице."""

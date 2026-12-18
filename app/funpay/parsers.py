@@ -45,6 +45,11 @@ class FunPayOrder:
     lot_id: str | None = None
     quantity: int = 1
     buyer_id: str | None = None
+    review_rating: int | None = None
+
+    @property
+    def amount(self):
+        return self.quantity
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,7 +525,13 @@ def parse_orders(html: str, limit: int = 50) -> list[FunPayOrder]:
         if buyer_id and not re.fullmatch(r"[1-9][0-9]{0,18}", buyer_id):
             raise FunPayParseError("Invalid buyer ID")
         paid = anchor.get("data-buyer-paid")
-        quantity = str(anchor.get("data-quantity", "1")).strip()
+        amount = anchor.select_one(".tc-amount, .tc-quantity, [data-amount]")
+        raw = anchor.get("data-amount", anchor.get("data-quantity"))
+        if raw is None and amount:
+            raw = amount.get("data-amount") or amount.get_text(strip=True)
+        quantity = re.sub(r"\s*шт\.?$", "", str(raw if raw is not None else 1).strip())
+        review = anchor.select_one(".review[data-rating], [data-review-rating]")
+        rating = (review.get("data-review-rating") or review.get("data-rating")) if review else anchor.get("data-review-rating")
         if not re.fullmatch(r"[1-9][0-9]{0,5}", quantity):
             raise FunPayParseError("Invalid order quantity")
 
@@ -552,7 +563,7 @@ def parse_orders(html: str, limit: int = 50) -> list[FunPayOrder]:
                 date_text=date_text,
                 buyer_paid=parse_money(paid) if paid else None,
                 lot_id=anchor.get("data-offer-id") or anchor.get("data-lot-id"),
-                quantity=int(quantity),
+                quantity=int(quantity), review_rating=int(rating) if rating in list("12345") else None,
                 buyer_id=buyer_id,
             )
         )

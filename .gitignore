@@ -50,3 +50,6 @@ cookies*.json
 *.key
 .idea/
 .vscode/
+
+backups/
+*.zip

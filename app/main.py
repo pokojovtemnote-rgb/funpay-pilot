@@ -12,6 +12,7 @@ from app.funpay.chat import ChatNotFoundError, ChatService, OutdatedDraft
 from app.web.api import router as api, get_scheduler_service, Account
 from app.web.router import install_web
 from app.web.ai import router as ai
+from app.web.owner import router as owner
 from app.web.stock import router as stock
 
 
@@ -29,11 +30,12 @@ async def lifespan(app: FastAPI):
         await close_db()
 
 
-app = FastAPI(title="FunPay Pilot", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="FunPay Pilot", version="2.2.0", lifespan=lifespan)
 install_web(app)
 app.include_router(api)
 app.include_router(ai)
 app.include_router(stock)
+app.include_router(owner)
 
 
 @app.get("/health")

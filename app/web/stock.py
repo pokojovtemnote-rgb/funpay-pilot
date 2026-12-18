@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 from app.analytics.service import REVENUE_STATUSES, order_profit
 from app.core.models import Lot, Order, StockItem
 from app.funpay.delivery import check_stock, stock_bulk
-from app.web.api import Account, DB, Payload, fields, owned
+from app.web.api import Account, DB, Payload, Scheduler, fields, owned
 
 router = APIRouter(prefix="/api")
 
@@ -117,3 +117,29 @@ async def export_orders(account: Account, db: DB):
     return StreamingResponse(generate(), media_type="text/csv", headers={
         "Content-Disposition": 'attachment; filename="funpay-orders.csv"',
     })
+
+
+async def resolve_reserve(db, account, item_id, sold):
+    from sqlalchemy import update
+    from app.core.models import utcnow
+
+    result = await db.execute(update(StockItem).where(
+        StockItem.id == item_id, StockItem.order_id.is_not(None), StockItem.is_sold.is_(False),
+        StockItem.lot_id.in_(select(Lot.id).where(Lot.account_id == account.id))
+    ).values(**({"is_sold": True, "sold_at": utcnow()} if sold else {"order_id": None})))
+    if not result.rowcount:
+        raise HTTPException(409, "Резерв не найден")
+    await db.commit()
+    return {"status": "sold" if sold else "available"}
+
+
+@router.post("/stock/{item_id}/release")
+async def release(item_id: int, account: Account, db: DB, scheduler: Scheduler):
+    async with scheduler.sync_lock:
+        return await resolve_reserve(db, account, item_id, False)
+
+
+@router.post("/stock/{item_id}/confirm-sold")
+async def confirm_sold(item_id: int, account: Account, db: DB, scheduler: Scheduler):
+    async with scheduler.sync_lock:
+        return await resolve_reserve(db, account, item_id, True)

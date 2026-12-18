@@ -90,9 +90,9 @@ async def test_partial_import_can_recover_without_reconnecting(panel, market):
     hits = (await web.get("/api/search", params={"q": "buyer"})).json()
     assert hits["orders"][0]["fp_order_id"] == "OLD" and hits["chats"][0]["id"] == 1
     summary = (await web.get("/api/analytics/summary?period=7d")).json()
-    assert summary["forecast_30d"] == 60000
+    assert summary["forecast_30d"] == 0 and summary["orders_missing_cost"] == 1
     day, = summary["daily"]
-    assert day["net_profit"] == day["revenue"] == 14000 and day["orders_count"] == 1
+    assert day["net_profit"] == 0 and day["revenue"] == 14000 and day["orders_count"] == 1
 
 
 @pytest.mark.parametrize("prices,rank,step,expected", [
@@ -117,6 +117,8 @@ async def test_price_rank_and_anti_dumping(panel, market, monkeypatch, prices, r
     competitors.extend([FunPayLot("99", "Seller", "101", "Game EU", 90, True),
                         FunPayLot("98", "other", "98", "Game US", 86, True)])
     monkeypatch.setattr(FunPayClient, "get_subcategory_lots", AsyncMock(return_value=competitors))
+    monkeypatch.setattr(FunPayClient, "offer_price", AsyncMock(return_value=150))
+    await web.patch("/api/lots/1", json={"marketplace_fee_percent": 0})
     change = AsyncMock()
     monkeypatch.setattr(FunPayClient, "update_lot_price", change)
     decision, = await app.state.scheduler.repricer.run_account_cycle(1, dry_run=True)
@@ -179,13 +181,20 @@ async def test_scheduler_responds_once_and_obeys_guardrails(
     web, _ = panel
     await login(web)
     config = await web.post("/api/ai/settings", json={
-        "enabled": True, "auto_send": True, "reply_delay_sec": 0,
+        "enabled": True, "auto_send": True, "debounce_sec": 0, "reply_delay_sec": 0,
     })
     assert config.status_code == 200
+    assert (await web.post("/api/ai/knowledge", json={
+        "title": "Game EU", "content": "Товар есть в наличии", "keywords": "товар"
+    })).is_success
     rule = await web.post("/api/autoreplies", json={
         "trigger_keywords": ["привет"], "response_text": "Шаблон",
     })
     assert rule.status_code == 201
+    if reply == "Есть в наличии":
+        import json
+        reply = json.dumps(dict(reply=reply, intent="pre_sale", confidence=1, needs_human=False,
+                                summary_for_seller="Наличие"))
     llm = AsyncMock(side_effect=reply) if reply is AiUnavailable else AsyncMock(return_value=reply)
     monkeypatch.setattr(AiResponder, "complete", llm)
     await app.state.scheduler.run_chat_cycle()
@@ -194,7 +203,10 @@ async def test_scheduler_responds_once_and_obeys_guardrails(
     for _ in range(2):
         await app.state.scheduler.run_chat_cycle()
     llm.assert_awaited_once()
-    market["send_chat_message"].assert_awaited_once_with("22", expected, node="33")
+    if escalated:
+        market["send_chat_message"].assert_not_awaited()
+    else:
+        market["send_chat_message"].assert_awaited_once_with("22", expected, node="33")
     assert (await web.get("/api/chats")).json()[0]["needs_human"] is escalated
 
 
@@ -210,7 +222,7 @@ async def test_scheduler_delivers_only_on_verified_payment_and_redacts_echo(pane
     assert added.json()["added"] == 2
     orders = market["get_sales_orders"].return_value
     pending = replace(orders[0], order_id="NEW", status="pending", lot_id="15")
-    orders.extend([replace(orders[0], order_id="BULK", quantity=2),
+    orders.extend([replace(orders[0], order_id="BULK", quantity=2, status="pending"),
                    replace(orders[0], order_id="UNCLEAR", title="Game EU Deluxe"), pending])
     await app.state.scheduler.run_analytics_cycle()
     market["send_chat_message"].assert_not_awaited()
@@ -388,7 +400,7 @@ async def test_historical_import_does_not_inflate_forecast_or_backdate_reminders
     ]
     await login(web)
     result = (await web.get("/api/analytics/summary?period=7d")).json()
-    assert result["orders_count"] == 2 and result["forecast_30d"] == round(20000 * 30 / 7)
+    assert result["orders_count"] == 2 and result["forecast_30d"] == 0 and result["orders_missing_cost"] == 2
     assert [row["date"] for row in result["daily"]] == ["2026-12-11", "2026-12-17"]
     assert (await web.get("/api/analytics/summary?period=today")).json()["orders_count"] == 1
     async with factory() as db:
@@ -400,7 +412,7 @@ async def test_automatic_delivery_echo_cannot_hide_a_buyer_dispute(panel, market
     web, _ = panel
     await login(web)
     await web.patch("/api/lots/1", json={"auto_delivery_enabled": True, "delivery_template": "{item}"})
-    await web.post("/api/ai/settings", json={"enabled": True, "auto_send": True, "reply_delay_sec": 0})
+    await web.post("/api/ai/settings", json={"enabled": True, "auto_send": True, "debounce_sec": 0, "reply_delay_sec": 0})
     product = secrets.token_urlsafe()
     await web.post("/api/lots/1/stock/bulk", json={"items": [product]})
     market["get_sales_orders"].return_value.append(FunPayOrder("ISSUE", "Game EU", "Buyer", 140, "paid"))
@@ -416,8 +428,7 @@ async def test_automatic_delivery_echo_cannot_hide_a_buyer_dispute(panel, market
     for _ in range(2):
         await app.state.scheduler.run_chat_cycle()
     llm.assert_not_awaited()
-    assert market["send_chat_message"].await_count == 2
-    assert market["send_chat_message"].await_args.args[1] == HANDOFF
+    assert market["send_chat_message"].await_count == 1
     assert (await web.get("/api/chats")).json()[0]["needs_human"]
     result = await web.get("/api/chats/1/messages")
     assert product not in result.text
