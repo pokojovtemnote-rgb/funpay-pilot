@@ -11,7 +11,7 @@ from app.launcher import bind_dashboard
 
 
 def extract(folder):
-    with ZipFile("dist/FunPayPilot-v2.3.0-win64.zip") as archive:
+    with ZipFile("dist/FunPayPilot-v2.3.1-win64.zip") as archive:
         excluded = {".env", "credentials.txt", "backups", "diagnostics"}
         for name in archive.namelist():
             path = Path(name.lower())
@@ -48,6 +48,11 @@ async def check():
                     if response.status_code != 200 or response.json() != {"status":"ok"}:
                         raise RuntimeError("Unexpected health response")
                     print("GET /health", port, response.status_code, response.text)
+                    for path in ("/", "/static/automation.js", "/api/account"):
+                        result = await client.get(f"http://127.0.0.1:{port}{path}")
+                        if result.status_code != 200 or "www-authenticate" in result.headers:
+                            raise RuntimeError(f"Unexpected access challenge for {path}")
+                        print("GET", path, result.status_code, "without credentials")
                     break
                 else:
                     raise TimeoutError("No response")
@@ -60,7 +65,9 @@ async def check():
                 raise
         if code:
             raise RuntimeError(f"Exit {code}")
-        for file in (".env", "CREDENTIALS.txt", "funpay_pilot.db"):
+        if await asyncio.to_thread((folder / "CREDENTIALS.txt").exists):
+            raise RuntimeError("Unexpected credentials file")
+        for file in (".env", "funpay_pilot.db"):
             if not await asyncio.to_thread((folder / file).is_file):
                 raise RuntimeError("Missing " + file)
         print("Desktop shutdown OK")

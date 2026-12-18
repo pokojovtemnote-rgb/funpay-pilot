@@ -33,9 +33,8 @@ async def test_bootstrap_once(tmp_path):
     assert await bootstrap(tmp_path)
     env = dotenv_values(tmp_path / ".env")
     assert len(base64.urlsafe_b64decode(env["APP_SECRET_KEY"] + "=")) == 32
-    assert len(env["DASHBOARD_PASSWORD"]) >= 24
-    note = (tmp_path / "CREDENTIALS.txt").read_text(encoding="utf-8-sig")
-    assert env["DASHBOARD_PASSWORD"] in note and env["APP_SECRET_KEY"] not in note
+    assert "DASHBOARD_PASSWORD" not in env
+    assert not (tmp_path / "CREDENTIALS.txt").exists()
     assert not await bootstrap(tmp_path)
     assert dotenv_values(tmp_path / ".env") == env
 
@@ -164,3 +163,24 @@ async def test_relative_database_ignores_working_directory(tmp_path, monkeypatch
         assert (tmp_path / "pilot.db").is_file()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_desktop_no_login_with_existing_config(panel, monkeypatch):
+    from app.main import app
+
+    monkeypatch.setattr(app.state, "desktop_port", 8001, raising=False)
+    url = "http://127.0.0.1:8001"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=url) as web:
+        for path in ("/", "/api/account", "/static/automation.js"):
+            response = await web.get(path)
+            assert response.status_code == 200 and "www-authenticate" not in response.headers
+        assert (await web.get("/", headers={"Host": "example.org"})).status_code == 403
+        assert (await web.get("/", headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
+        path = "/api/scheduler/pause"
+        assert (await web.post(path, headers={"Origin":"https://example.org"})).status_code == 403
+        assert (await web.post(path)).status_code == 403
+        assert (await web.post(path, headers={"Origin":url})).status_code == 200
+    remote = httpx.ASGITransport(app=app, client=("192.0.2.10", 12345))
+    async with httpx.AsyncClient(transport=remote, base_url=url) as web:
+        assert (await web.get("/")).status_code == 403

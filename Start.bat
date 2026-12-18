@@ -14,9 +14,8 @@ if exist ".venv\.pilot-ready" goto run
 "%PY%" -m pip install -r requirements.txt || goto fail
 type nul > ".venv\.pilot-ready"
 :run
-"%PY%" tools\init_env.py || goto fail
-echo Open http://127.0.0.1:8000/ - user admin, password in .env
-"%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+echo Open the local address printed below. Use Ctrl+C to stop.
+"%PY%" -m app.launcher --headless
 if errorlevel 1 goto fail
 exit /b 0
 :fail

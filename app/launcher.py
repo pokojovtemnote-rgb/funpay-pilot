@@ -15,20 +15,12 @@ def _bootstrap(folder):
     env = folder / ".env"
     if env.exists():
         return False
-    password = "-".join(secrets.token_hex(3) for _ in range(4))
-    values = (f"APP_SECRET_KEY={secrets.token_urlsafe(32)}\n"
-              f"DASHBOARD_PASSWORD={password}\nREPRICER_DRY_RUN=true\n")
+    values = f"APP_SECRET_KEY={secrets.token_urlsafe(32)}\nREPRICER_DRY_RUN=true\n"
     try:
         with open(env, "x", encoding="utf-8", opener=_private) as file:
             file.write(values)
     except FileExistsError:
         return False
-    try:
-        with open(folder / "CREDENTIALS.txt", "x", encoding="utf-8-sig", opener=_private) as file:
-            file.write(f"FunPay Pilot\nЛогин: admin\nПароль: {password}\n"
-                       "Сохраните пароль и удалите эту памятку. Не передавайте .env другим людям.\n")
-    except FileExistsError:
-        pass
     return True
 
 
@@ -67,7 +59,7 @@ def message(text):
     ctypes.windll.user32.MessageBoxW(None, text, "FunPay Pilot", 0x40040)
 
 
-def tray_icon(url, password, stop):
+def tray_icon(url, stop):
     import pystray
     from PIL import Image, ImageDraw
 
@@ -78,7 +70,6 @@ def tray_icon(url, password, stop):
     item = pystray.MenuItem
     return pystray.Icon("FunPay Pilot", image, "FunPay Pilot", pystray.Menu(
         item("Открыть дашборд", lambda: webbrowser.open(url), default=True),
-        item("Показать пароль доступа", lambda: message("Логин: admin\nПароль: " + password)),
         item("Открыть папку с данными", lambda: os.startfile(str(DATA_DIR))),
         pystray.Menu.SEPARATOR,
         item("Выход", stop),
@@ -92,13 +83,14 @@ async def serve():
     await bootstrap()
     get_settings.cache_clear()
     settings = await asyncio.to_thread(get_settings)
-    if not settings.dashboard_password.strip() or not settings.app_secret_key.strip():
+    if not settings.app_secret_key.strip():
         raise ValueError("Проверьте настройки .env")
     with bind_dashboard() as sock:
         host, port = sock.getsockname()
         url = f"http://{host}:{port}/"
+        app.state.desktop_port = port
         server = uvicorn.Server(uvicorn.Config(
-            app, host=host, port=port, log_config=None, access_log=False,
+            app, host=host, port=port, proxy_headers=False, log_config=None, access_log=False,
             loop="asyncio", http="h11", ws="none", timeout_graceful_shutdown=10))
         task = asyncio.create_task(server.serve(sockets=[sock]))
         icon = worker = None
@@ -117,16 +109,16 @@ async def serve():
                 # Run the real template and static routes without transmitting credentials.
                 import httpx
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                             base_url=url, auth=("admin", settings.dashboard_password)) as web:
+                                             base_url=url) as web:
                     for path in ("/", "/static/automation.js"):
                         (await web.get(path)).raise_for_status()
                 if os.name == "nt":
-                    await asyncio.to_thread(tray_icon, url, settings.dashboard_password, stop)
+                    await asyncio.to_thread(tray_icon, url, stop)
                 await asyncio.sleep(6)
                 stop()
             elif desktop():
                 try:
-                    icon = await asyncio.to_thread(tray_icon, url, settings.dashboard_password, stop)
+                    icon = await asyncio.to_thread(tray_icon, url, stop)
                     worker = asyncio.create_task(asyncio.to_thread(icon.run))
                 except (ImportError, OSError, NotImplementedError):
                     icon = None

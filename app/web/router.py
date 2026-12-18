@@ -61,18 +61,30 @@ def install_web(app: FastAPI):
     async def guard(request: Request, call_next):
         if request.scope["path"] == "/health" and request.method == "GET":
             return await call_next(request)
-        password = get_settings().dashboard_password
-        if not password.strip():
-            return error(503, "Настройте DASHBOARD_PASSWORD и перезапустите сервис")
-        expected = base64.b64encode(("admin:" + password).encode())
-        scheme, _, token = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "basic" or not secrets.compare_digest(token.encode(), expected):
-            return error(401, "Требуется вход", {"WWW-Authenticate": 'Basic realm="Pilot", charset="UTF-8"'})
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        port = getattr(request.app.state, "desktop_port", None)
+        if port is not None:
+            # Only the launcher sets this after binding an IPv4 loopback socket.
+            host = f"127.0.0.1:{port}"
             origin = request.headers.get("origin")
-            if ((origin and origin != str(request.base_url).rstrip("/"))
-                    or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}):
-                return error(403, "Отклонён запрос с другого сайта")
+            if (not request.client or request.client.host != "127.0.0.1"
+                    or request.headers.getlist("host") != [host]
+                    or request.headers.get("sec-fetch-site") not in (None, "none", "same-origin")
+                    or (origin is not None and origin != f"http://{host}")
+                    or (request.method not in {"GET", "HEAD", "OPTIONS"} and not origin)):
+                return error(403, "Доступ только из локальной панели")
+        else:
+            password = get_settings().dashboard_password
+            if not password.strip():
+                return error(503, "Настройте DASHBOARD_PASSWORD и перезапустите сервис")
+            expected = base64.b64encode(("admin:" + password).encode())
+            scheme, _, token = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() != "basic" or not secrets.compare_digest(token.encode(), expected):
+                return error(401, "Требуется вход", {"WWW-Authenticate": 'Basic realm="Pilot", charset="UTF-8"'})
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                origin = request.headers.get("origin")
+                if ((origin and origin != str(request.base_url).rstrip("/"))
+                        or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}):
+                    return error(403, "Отклонён запрос с другого сайта")
         try:
             response = await call_next(request)
         except Exception as exc:

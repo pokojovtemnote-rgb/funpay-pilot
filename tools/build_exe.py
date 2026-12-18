@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 NAME = "FunPayPilot"
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 
 
 def package(stage):
